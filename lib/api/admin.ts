@@ -25,6 +25,13 @@ export interface LegalDocument {
   /** Storage key in a private bucket, not a URL. Signed on demand. */
   path: string;
   uploaded_at: string;
+  /** per-document review (lib/vendor/country): number, expiry, Nooi's check */
+  number?: string | null;
+  expires_on?: string | null;
+  status?: "pending" | "approved" | "rejected";
+  reviewed_at?: string | null;
+  reviewed_by_name?: string | null;
+  review_note?: string | null;
 }
 
 export interface QueueVendor {
@@ -222,6 +229,8 @@ export interface ReturnDetail {
     decided_at: string | null;
     decision_note: string | null;
     stripe_refund_id: string | null;
+    /** the vendor's side of the claim, from its Returns page */
+    vendor_response?: { note: string; at: string } | null;
   };
   item: any;
   order: any;
@@ -903,13 +912,24 @@ export interface PlatformSettings {
   cr_number: string | null;
   /** see lib/kitchen/pricing.ts */
   kitchen_prices?: import("@/lib/kitchen/pricing").KitchenPriceList;
+  /** SAR per RMB / USD before the buffer (lib/listings/fx) */
+  fx_rates?: { CNY: number; USD: number };
+  fx_buffer_percent?: number;
+  fx_updated_at?: string | null;
+  /** who pays return shipping, shown on the vendor Returns page; empty = per claim */
+  return_shipping_rule?: string | null;
   updated_at?: string | null;
 }
+export interface RepriceResult { listings: number; variants: number; failed: number }
 export async function getPlatformSettings(): Promise<ApiResponse<{ settings: PlatformSettings; can_edit: boolean }>> {
   return requestApi({ path: "/admin/settings", method: "GET" });
 }
 export async function updatePlatformSettings(patch: Partial<PlatformSettings>): Promise<ApiResponse<{ settings: PlatformSettings }>> {
   return requestApi({ path: "/admin/settings", method: "PUT", body: patch });
+}
+/** Re-applies the current rates to every RMB / USD listing (safe to repeat). */
+export async function repriceForeignListings(): Promise<ApiResponse<{ repriced: RepriceResult }>> {
+  return requestApi({ path: "/admin/settings/fx/reprice", method: "POST" });
 }
 export interface PaymentStatus {
   provider: string;

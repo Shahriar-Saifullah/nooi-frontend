@@ -807,6 +807,8 @@ function MarketplaceInner() {
                       from: t.from,
                       madeInSaudi: t.madeInKsa,
                       perMetre: isArabic ? "/ م" : "/ m",
+                      perSqm: isArabic ? "/ م²" : "/ m²",
+                      perSet: isArabic ? "/ طقم" : "/ set",
                     }}
                   />
                 ))}

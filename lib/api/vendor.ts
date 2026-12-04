@@ -408,12 +408,23 @@ export async function updateVendorOrderStage(
 // for delivery; "payable" = goes out in the next payout.
 
 export interface VendorPayoutAccount {
+  /** a Saudi IBAN (paid automatically) or international transfer details (paid by Nooi's finance team) */
+  kind?: "sa_iban" | "international";
   account_holder: string;
-  iban_masked: string;
+  iban_masked: string | null;
+  account_masked?: string | null;
+  swift_bic?: string | null;
   bank_name: string | null;
+  bank_address?: string | null;
+  bank_country?: string | null;
   city: string;
   mobile: string;
   verified: boolean;
+}
+
+/** Which payout form the vendor gets (by their country) and the saved account. */
+export async function getVendorPayoutAccount(): Promise<ApiResponse<{ form: "sa_iban" | "international"; account: VendorPayoutAccount | null }>> {
+  return requestApi({ path: "/vendor/payout-account" });
 }
 
 export interface VendorEarningLine {
@@ -442,7 +453,7 @@ export interface VendorPayoutRow {
   failure_reason: string | null;
   created_at: string;
   paid_at: string | null;
-  destination: { name: string; iban: string };
+  destination: { name: string; iban?: string; account_number?: string };
 }
 
 export interface VendorPaymentsData {
@@ -469,7 +480,9 @@ export async function getVendorPayments(): Promise<ApiResponse<VendorPaymentsDat
 }
 
 export async function saveVendorPayoutAccount(payload: {
-  account_holder: string; iban: string; bank_name?: string; mobile: string; city: string;
+  account_holder: string; iban?: string; bank_name?: string; mobile?: string; city?: string;
+  // international accounts
+  account_number?: string; swift_bic?: string; bank_address?: string; bank_country?: string; phone?: string;
 }): Promise<ApiResponse<{ account: VendorPayoutAccount; message?: string }>> {
   try {
     const res = await requestJson<{ success: boolean; data: { account: VendorPayoutAccount }; message?: string; error?: string }, typeof payload>({

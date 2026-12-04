@@ -9,12 +9,9 @@
  */
 
 import { useCartStore } from "@/lib/store/cart.store";
-import { configKey, normalizeConfig, priceLine, type LineConfig, type OptionGroup, type PriceUnit } from "./configure";
+import { AREA_LIMITS, HEIGHT_LIMITS, configKey, normalizeConfig, priceLine, type LineConfig, type ListingPricing, type OptionGroup } from "./configure";
 
-export interface PricedListing {
-  price_unit?: PriceUnit;
-  min_width_cm?: number | null;
-  max_width_cm?: number | null;
+export interface PricedListing extends Partial<ListingPricing> {
   options?: OptionGroup[] | null;
 }
 
@@ -33,9 +30,20 @@ export function clampWidth(listing: PricedListing, cm: number): number {
  * The config to send for a line. Per-metre listings always carry their
  * width (so the server and the preview price the same piece).
  */
-export function lineConfig(listing: PricedListing, listedWidth: number | null, sel: { width_cm?: number | null; options?: Record<string, string> } = {}): LineConfig {
+export function lineConfig(
+  listing: PricedListing, listedWidth: number | null,
+  sel: { width_cm?: number | null; height_cm?: number | null; area_m2?: number | null; options?: Record<string, string> } = {},
+): LineConfig {
   const cfg: LineConfig = {};
   if (listing.price_unit === "metre") cfg.width_cm = clampWidth(listing, sel.width_cm ?? listedWidth ?? 100);
+  if (listing.price_unit === "sqm") {
+    if (listing.sqm_mode === "area") cfg.area_m2 = Math.max(AREA_LIMITS.min, Math.min(AREA_LIMITS.max, sel.area_m2 ?? 1));
+    else {
+      cfg.width_cm = clampWidth(listing, sel.width_cm ?? listing.min_width_cm ?? 100);
+      const hMin = listing.min_height_cm ?? HEIGHT_LIMITS.min, hMax = listing.max_height_cm ?? HEIGHT_LIMITS.max;
+      cfg.height_cm = Math.round(Math.max(hMin, Math.min(hMax, sel.height_cm ?? hMin)));
+    }
+  }
   if (sel.options && Object.keys(sel.options).length) cfg.options = sel.options;
   return normalizeConfig(cfg);
 }
@@ -49,6 +57,8 @@ export interface AddLineArgs {
   quantity: number;
   /** most that may be in the cart (stock) */
   max?: number;
+  /** the listing's minimum order quantity: a new line starts at it */
+  minQty?: number;
   product: { title: string; retailer_name?: string; color?: string; image?: string };
 }
 
@@ -59,7 +69,8 @@ export function addCartLine(a: AddLineArgs): number {
   const priced = priceLine({ ...a.listing, width_cm: a.listedWidth }, a.basePrice, a.config);
   const existing = cart.items.find(i => i.variant_id === a.variantId && (i.config_key ?? "") === key);
   const room = (a.max ?? Infinity) - (existing?.quantity ?? 0);
-  const qty = Math.max(0, Math.min(a.quantity, room));
+  const want = existing ? a.quantity : Math.max(a.quantity, a.minQty ?? 1);
+  const qty = Math.max(0, Math.min(want, room));
   if (qty <= 0) return 0;
   if (existing) {
     cart.updateQuantityOptimistic(existing.id, existing.quantity + qty);

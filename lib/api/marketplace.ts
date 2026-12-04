@@ -28,6 +28,8 @@
 import type { Certificate, Patent, Origin } from "@/lib/listings/extras";
 import type { OptionGroup, PriceUnit } from "@/lib/listings/configure";
 import { createClient } from "@/utils/supabase/client";
+import { pricingOf } from "@/lib/listings/configure";
+import type { Packaging } from "@/lib/listings/factoryDetails";
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001";
 
@@ -79,6 +81,17 @@ export interface MarketplaceProduct {
   price_unit?: PriceUnit;
   min_width_cm?: number | null;
   max_width_cm?: number | null;
+  /** per m² and per set (lib/listings/configure) */
+  min_height_cm?: number | null;
+  max_height_cm?: number | null;
+  sqm_mode?: "dimensions" | "area" | null;
+  min_area_m2?: number | null;
+  set_contents?: string | null;
+  /** factory details shown to shoppers */
+  min_order_qty?: number;
+  packaging?: Packaging;
+  hs_code?: string | null;
+  vendor_currency?: string;
   /** made-to-measure guidance the factory confirms (lib/listings/factory) */
   size_ranges?: import("@/lib/listings/factory").SizeRanges;
   size_note?: string | null;
@@ -206,9 +219,11 @@ function normaliseRaw(row: any): MarketplaceProduct {
     origin: row.origin ?? null,
     origin_country: row.origin_country ?? null,
     ships_to: row.ships_to ?? ["SA"],
-    price_unit: row.price_unit === "metre" ? "metre" : "unit",
-    min_width_cm: row.min_width_cm ?? null,
-    max_width_cm: row.max_width_cm ?? null,
+    ...pricingOf(row),
+    min_order_qty: Math.max(1, Number(row.min_order_qty) || 1),
+    packaging: row.packaging && typeof row.packaging === "object" ? row.packaging : {},
+    hs_code: row.hs_code ?? null,
+    vendor_currency: row.vendor_currency ?? row.currency ?? "SAR",
     size_ranges: row.size_ranges && typeof row.size_ranges === "object" ? row.size_ranges : {},
     size_note: row.size_note ?? null,
     options: Array.isArray(row.options) ? row.options : [],

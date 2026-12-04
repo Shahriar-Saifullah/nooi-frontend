@@ -41,6 +41,8 @@ import {
 } from "lucide-react";
 
 import AdminShell from "@/components/admin/AdminShell";
+import { reviewVendorDocument } from "@/lib/api/vendorSettings";
+import type { LegalDocument } from "@/lib/api/admin";
 import {
   getVendorQueue, getVendorForReview, claimVendorReview, decideVendorApplication,
   getVendorDocumentUrl, waitingDays, waitingBand,
@@ -424,6 +426,7 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
           <span className="flex items-center gap-1.5 text-[12.5px] text-[#646968]">
             <span className="capitalize">{vendor.fulfillment_type ?? "—"}</span>
             {vendor.city && (<><span className="text-[#D5DBDA]">·</span><MapPin size={11} />{vendor.city}</>)}
+            {(vendor as { country?: string | null }).country && (<><span className="text-[#D5DBDA]">·</span>{(vendor as { country?: string | null }).country}</>)}
             {vendor.category && (<><span className="text-[#D5DBDA]">·</span>{vendor.category}</>)}
           </span>
         </div>
@@ -537,11 +540,14 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
               <ul className="mt-3 divide-y divide-[#F1F4F4]">
                 {vendor.legal_documents.map(doc => (
                   <li key={doc.path} className="flex items-center justify-between gap-3 py-2.5">
-                    <span className="min-w-0">
+                    <span className="min-w-0 flex-1">
                       <span className="block truncate text-[12.5px] text-[#101212]">{doc.label}</span>
                       <span className="block text-[11px] text-[#8E9493]">
                         Uploaded {fmtDate(doc.uploaded_at)}
+                        {doc.number ? ` · No. ${doc.number}` : ""}
+                        {doc.expires_on ? ` · Expires ${fmtDate(doc.expires_on)}` : ""}
                       </span>
+                      <DocReview vendorId={vendor.id} doc={doc} vendorApproved={vendor.status === "approved"} onDone={load} />
                     </span>
                     <button
                       onClick={() => openDocument(doc.kind, doc.label)}
@@ -719,3 +725,46 @@ export default function AdminApplicationsPage() {
     </AdminShell>
   );
 }
+
+/**
+ * One document's check by Nooi staff: approve, or reject with a note the
+ * vendor sees. Documents that came with an approved application and were
+ * never reviewed one by one count as approved.
+ */
+function DocReview({ vendorId, doc, vendorApproved, onDone }: { vendorId: string; doc: LegalDocument; vendorApproved: boolean; onDone: () => void }) {
+  const [mode, setMode] = useState<"none" | "reject">("none");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const expired = !!doc.expires_on && doc.expires_on < new Date().toISOString().slice(0, 10);
+  const status = expired ? "expired" : doc.status ?? (vendorApproved ? "approved" : "pending");
+  const act = async (decision: "approved" | "rejected") => {
+    setBusy(true); setErr(null);
+    try { await reviewVendorDocument(vendorId, doc.kind, decision, decision === "rejected" ? note : undefined); setMode("none"); setNote(""); onDone(); }
+    catch (e) { setErr(e instanceof Error ? e.message : "Could not save."); }
+    setBusy(false);
+  };
+  const chip = status === "approved" ? "bg-[#E7FBEB] text-[#28603A]" : status === "pending" ? "bg-[#FFF6E5] text-[#8A5A00]" : "bg-[#FFFAF9] text-[#812F28]";
+  return (
+    <span className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+      <span className={`rounded-full px-2 py-0.5 font-medium ${chip}`}>
+        {status === "approved" ? `Checked${doc.reviewed_by_name ? ` by ${doc.reviewed_by_name}` : ""}` : status === "pending" ? "Not checked yet" : status === "expired" ? "Expired" : "Rejected"}
+      </span>
+      {mode === "none" ? (
+        <>
+          {status !== "approved" && !expired && <button disabled={busy} onClick={() => act("approved")} className="font-medium text-[#004643] hover:underline disabled:opacity-50">Approve</button>}
+          <button disabled={busy} onClick={() => setMode("reject")} className="font-medium text-[#812F28] hover:underline disabled:opacity-50">Reject</button>
+        </>
+      ) : (
+        <>
+          <input value={note} onChange={e => setNote(e.target.value)} placeholder="What's wrong (the vendor sees this)" className="min-w-[200px] rounded-lg border border-[#D5DBDA] px-2 py-1 text-[11.5px]" />
+          <button disabled={busy || note.trim().length < 3} onClick={() => act("rejected")} className="font-medium text-[#812F28] disabled:opacity-50">Send</button>
+          <button onClick={() => setMode("none")} className="text-[#646968]">Cancel</button>
+        </>
+      )}
+      {doc.review_note && status === "rejected" && <span className="text-[#812F28]">“{doc.review_note}”</span>}
+      {err && <span className="text-[#812F28]">{err}</span>}
+    </span>
+  );
+}
+

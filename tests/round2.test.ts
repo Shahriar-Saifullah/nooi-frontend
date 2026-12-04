@@ -47,11 +47,21 @@ test("vendor pricing form: checks and payload", () => {
   assert.match(pricingProblem({ ...EMPTY_PRICING, price_unit: "metre", min_width_cm: "300", max_width_cm: "200" }, 200)!, /bigger/);
   assert.match(pricingProblem({ ...EMPTY_PRICING, price_unit: "metre", min_width_cm: "250" }, 200)!, /below/);
   assert.match(pricingProblem({ ...EMPTY_PRICING, options: [{ name: "", kind: "legs", choices: [] }] }, 200)!, /name/);
-  const pay = pricingPayload({ price_unit: "metre", min_width_cm: "160", max_width_cm: "", options: [{ name: "Legs", kind: "legs", choices: [{ name: "Brass", price_delta: "40" }] }] });
+  const pay = pricingPayload({ ...EMPTY_PRICING, price_unit: "metre", min_width_cm: "160", max_width_cm: "", options: [{ name: "Legs", kind: "legs", choices: [{ name: "Brass", price_delta: "40" }] }] });
   assert.equal(pay.min_width_cm, 160);
   assert.equal(pay.max_width_cm, undefined);
   assert.equal(cleanOptionGroups(pay.options)[0].choices[0].price_delta, 40);
-  assert.deepEqual(cleanPricing(pay, 200), { price_unit: "metre", min_width_cm: 160, max_width_cm: 500 });
+  assert.deepEqual(cleanPricing(pay, 200), { price_unit: "metre", min_width_cm: 160, max_width_cm: 500, min_height_cm: null, max_height_cm: null, sqm_mode: null, min_area_m2: null, set_contents: null });
+});
+
+test("vendor pricing form: per m² and per set", () => {
+  assert.match(pricingProblem({ ...EMPTY_PRICING, price_unit: "sqm" }, 200)!, /width and height/);
+  assert.equal(pricingProblem({ ...EMPTY_PRICING, price_unit: "sqm", sqm_mode: "area" }, 200), null);
+  assert.equal(pricingProblem({ ...EMPTY_PRICING, price_unit: "sqm", min_width_cm: "40", max_width_cm: "300", min_height_cm: "40", max_height_cm: "250" }, 200), null);
+  assert.match(pricingProblem({ ...EMPTY_PRICING, price_unit: "set" }, 200)!, /set contains/);
+  const pay = pricingPayload({ ...EMPTY_PRICING, price_unit: "set", set_contents: " Door, frame, lock " });
+  assert.equal(pay.set_contents, "Door, frame, lock");
+  assert.equal(pay.sqm_mode, undefined);
 });
 
 test("kitchen quote: per metre, countertop skips tall units, appliances optional", () => {
