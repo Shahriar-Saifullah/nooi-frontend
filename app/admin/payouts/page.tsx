@@ -27,7 +27,7 @@ import {
 } from "@/lib/api/admin";
 import { formatMoney } from "@/lib/money";
 
-interface VendorAccountRow { account_holder: string; iban: string; bank_name: string | null; city: string; mobile: string }
+interface VendorAccountRow { account_holder: string; iban: string | null; bank_name: string | null; city: string; mobile: string; kind?: "sa_iban" | "international"; account_number?: string | null; swift_bic?: string | null; bank_address?: string | null; bank_country?: string | null }
 
 const sar = (v: number) => formatMoney(v, "SAR");
 const when = (iso?: string | null) =>
@@ -62,19 +62,28 @@ function VerifyAccount({ vendor, onDone }: { vendor: PaymentsVendorRow; onDone: 
     <div className="mt-2 rounded-xl bg-[#FBFCFC] p-3 text-[12px]">
       <div className="grid grid-cols-[110px_1fr] gap-y-1">
         <span className="text-[#8E9493]">Holder</span><span>{acct.account_holder}</span>
-        <span className="text-[#8E9493]">IBAN</span><span className="font-mono">{acct.iban}</span>
+        {acct.kind === "international" ? (
+          <>
+            <span className="text-[#8E9493]">Account no.</span><span className="font-mono">{acct.account_number}</span>
+            <span className="text-[#8E9493]">SWIFT/BIC</span><span className="font-mono">{acct.swift_bic}</span>
+            <span className="text-[#8E9493]">Bank address</span><span>{acct.bank_address} ({acct.bank_country})</span>
+          </>
+        ) : (
+          <><span className="text-[#8E9493]">IBAN</span><span className="font-mono">{acct.iban}</span></>
+        )}
         <span className="text-[#8E9493]">Bank / city</span><span>{acct.bank_name ?? "—"} · {acct.city}</span>
         <span className="text-[#8E9493]">Mobile</span><span>{acct.mobile}</span>
       </div>
       <p className="mt-2 text-[11.5px] text-[#646968]">
-        Check this against the vendor&apos;s bank letter / commercial registration before verifying. Money goes to this IBAN.
+        Check this against the vendor&apos;s bank letter / registration before verifying.{" "}
+        {acct.kind === "international" ? "International accounts are paid by bank transfer from Nooi's bank, not automatically." : "Money goes to this IBAN."}
       </p>
       {err && <p className="mt-1 text-[#812F28]">{err}</p>}
       <button
         disabled={busy}
         onClick={async () => {
           setBusy(true); setErr(null);
-          const r = await verifyVendorPayoutAccount(vendor.vendor_id, acct.iban);
+          const r = await verifyVendorPayoutAccount(vendor.vendor_id, (acct.kind === "international" ? acct.account_number : acct.iban) ?? "");
           setBusy(false);
           if (!r.success) setErr(typeof r.error === "string" ? r.error : "Could not verify"); else onDone();
         }}

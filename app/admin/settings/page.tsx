@@ -7,6 +7,8 @@
  *                       return window, minimum payout (super admin edits)
  *   Platform contact    support email / phone and legal details shown to
  *                       customers (super admin edits)
+ *   Exchange rates      RMB→SAR and USD→SAR plus a buffer; Nooi fixes the rate
+ *                       for RMB / USD listings (super admin edits, lib/listings/fx)
  *   Kitchen prices      what the kitchen builder quotes from (super admin edits)
  *   My account          your name and password
  *   Payments            read-only: gateway, test/live, webhook and payout health
@@ -18,10 +20,11 @@ import { Loader2, Check, AlertCircle, AlertTriangle, ShieldCheck } from "lucide-
 import AdminShell from "@/components/admin/AdminShell";
 import KitchenPriceListCard from "@/components/admin/KitchenPriceList";
 import {
-  getPlatformSettings, updatePlatformSettings, getPaymentStatus, getMe, updateMe, changeMyPassword,
+  getPlatformSettings, updatePlatformSettings, getPaymentStatus, getMe, updateMe, changeMyPassword, repriceForeignListings,
   type PlatformSettings, type PaymentStatus,
 } from "@/lib/api/admin";
 import { formatMoney } from "@/lib/money";
+import { DEFAULT_FX, fxFactor, fxProblem } from "@/lib/listings/fx";
 
 const errText = (e: unknown, f: string) => (typeof e === "string" ? e : f);
 const when = (iso?: string | null) =>
@@ -84,13 +87,17 @@ function PlatformForm() {
           <label className="text-[12px] text-[#646968]">Return window (days after delivery)
             <input className={input} disabled={ro} inputMode="numeric" value={String(s.return_window_days)} onChange={e => set("return_window_days", e.target.value)} />
           </label>
+          <label className="text-[12px] text-[#646968] sm:col-span-2">Who pays return shipping (shown to vendors)
+            <textarea className={input} rows={2} disabled={ro} value={s.return_shipping_rule ?? ""} onChange={e => set("return_shipping_rule", e.target.value)}
+              placeholder="Empty: vendors are told Nooi decides for each claim and agrees it with them first." />
+          </label>
           <label className="text-[12px] text-[#646968]">Minimum payout (SAR)
             <input className={input} disabled={ro} inputMode="decimal" value={String(s.min_payout_sar)} onChange={e => set("min_payout_sar", e.target.value)} />
             <span className="mt-1 block text-[11px] text-[#8E9493]">{formatMoney(Number(s.min_payout_sar) || 0, "SAR")} — smaller balances wait for the next payout.</span>
           </label>
         </div>
         {!ro && (
-          <button disabled={busy !== null} onClick={() => save("rules", ["default_commission_rate", "payout_hold_days", "return_window_days", "min_payout_sar"])}
+          <button disabled={busy !== null} onClick={() => save("rules", ["default_commission_rate", "payout_hold_days", "return_window_days", "min_payout_sar", "return_shipping_rule"])}
             className="mt-4 flex items-center gap-1.5 rounded-full bg-[#004643] px-5 py-2 text-[12.5px] font-medium text-white disabled:opacity-60">
             {busy === "rules" && <Loader2 size={12} className="animate-spin" />} Save rules
           </button>
@@ -129,6 +136,87 @@ function PlatformForm() {
         {s.updated_at && <p className="mt-3 text-[11px] text-[#8E9493]">Last changed {when(s.updated_at)}</p>}
       </Card>
     </>
+  );
+}
+
+function ExchangeRates() {
+  const [s, setS] = useState<PlatformSettings | null>(null);
+  const [canEdit, setCanEdit] = useState(false);
+  const [cny, setCny] = useState("");
+  const [usd, setUsd] = useState("");
+  const [buffer, setBuffer] = useState("");
+  const [busy, setBusy] = useState<"save" | "reprice" | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    getPlatformSettings().then(r => {
+      if (!r.success) return;
+      const st = r.data.settings;
+      setS(st); setCanEdit(r.data.can_edit);
+      setCny(String(st.fx_rates?.CNY ?? DEFAULT_FX.rates.CNY));
+      setUsd(String(st.fx_rates?.USD ?? DEFAULT_FX.rates.USD));
+      setBuffer(String(st.fx_buffer_percent ?? DEFAULT_FX.buffer_percent));
+    });
+  }, []);
+  if (!s) return <Card title="Exchange rates"><Loader2 className="h-5 w-5 animate-spin text-[#004643]" /></Card>;
+
+  const ro = !canEdit;
+  const raw = { rates: { CNY: Number(cny), USD: Number(usd) }, buffer_percent: Number(buffer) };
+  const problem = fxProblem(raw);
+  const fx = problem ? null : { rates: raw.rates, buffer_percent: raw.buffer_percent };
+  const save = async () => {
+    if (problem) { setMsg({ ok: false, text: problem }); return; }
+    setBusy("save"); setMsg(null);
+    const r = await updatePlatformSettings({ fx_rates: raw.rates, fx_buffer_percent: raw.buffer_percent });
+    setBusy(null);
+    if (r.success) { setS(r.data.settings); setMsg({ ok: true, text: r.message || "Saved" }); }
+    else setMsg({ ok: false, text: errText(r.error, "Could not save.") });
+  };
+  const reprice = async () => {
+    setBusy("reprice"); setMsg(null);
+    const r = await repriceForeignListings();
+    setBusy(null);
+    setMsg(r.success ? { ok: true, text: r.message || "Re-priced" } : { ok: false, text: errText(r.error, "Could not re-price.") });
+  };
+
+  return (
+    <Card title="Exchange rates" sub="Nooi fixes the rate. Factories pricing in RMB or USD are paid exactly their own price on each order; shoppers pay SAR at this rate plus the buffer, and Nooi carries any difference.">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <label className="text-[12px] text-[#646968]">1 RMB = SAR
+          <input className={input} disabled={ro} inputMode="decimal" value={cny} onChange={e => setCny(e.target.value)} />
+        </label>
+        <label className="text-[12px] text-[#646968]">1 USD = SAR
+          <input className={input} disabled={ro} inputMode="decimal" value={usd} onChange={e => setUsd(e.target.value)} />
+        </label>
+        <label className="text-[12px] text-[#646968]">Buffer (%)
+          <input className={input} disabled={ro} inputMode="decimal" value={buffer} onChange={e => setBuffer(e.target.value)} />
+          <span className="mt-1 block text-[11px] text-[#8E9493]">Covers rate movements between sale and payout.</span>
+        </label>
+      </div>
+      {fx && (
+        <p className="mt-3 text-[12px] text-[#4B4F4F]">
+          Shoppers pay <strong>{fxFactor("CNY", fx)} SAR</strong> per RMB and <strong>{fxFactor("USD", fx)} SAR</strong> per USD.
+          {" "}A RMB 1,000 piece sells for {formatMoney(Math.round(1000 * fxFactor("CNY", fx) * 100) / 100, "SAR")}.
+        </p>
+      )}
+      <p className="mt-1 text-[11.5px] text-[#8E9493]">
+        Saving new rates re-prices every RMB / USD listing for new orders. Orders already placed keep the rate they were placed at.
+      </p>
+      {!ro && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button disabled={busy !== null} onClick={save}
+            className="flex items-center gap-1.5 rounded-full bg-[#004643] px-5 py-2 text-[12.5px] font-medium text-white disabled:opacity-60">
+            {busy === "save" && <Loader2 size={12} className="animate-spin" />} Save rates
+          </button>
+          <button disabled={busy !== null} onClick={reprice}
+            className="flex items-center gap-1.5 rounded-full border border-[#D5DBDA] bg-white px-5 py-2 text-[12.5px] font-medium text-[#004643] disabled:opacity-60">
+            {busy === "reprice" && <Loader2 size={12} className="animate-spin" />} Re-price now
+          </button>
+        </div>
+      )}
+      <Flash msg={msg} />
+      <p className="mt-3 text-[11px] text-[#8E9493]">Rates last changed {when(s.fx_updated_at)}</p>
+    </Card>
   );
 }
 
@@ -252,6 +340,7 @@ export default function AdminSettingsPage() {
         <p className="mt-1 text-[12.5px] text-[#646968]">Marketplace rules, contact details, your account and payment health.</p>
         <div className="mt-6 space-y-5">
           <PlatformForm />
+          <ExchangeRates />
           <KitchenPriceListCard />
           <MyAccount />
           <Payments />

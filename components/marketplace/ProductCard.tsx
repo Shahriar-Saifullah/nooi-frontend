@@ -45,6 +45,9 @@ interface Props {
     madeInSaudi?: string;
     /** "/ m" after per-metre prices */
     perMetre?: string;
+    /** "/ m²" and "/ set" */
+    perSqm?: string;
+    perSet?: string;
   };
 }
 
@@ -134,6 +137,12 @@ export default function ProductCard({
             {formatPrice(product.from_price)}
             {product.price_unit === "metre" && labels.perMetre && (
               <span className="text-[10.5px] font-normal text-[#8E9493] ms-0.5">{labels.perMetre}</span>
+            )}
+            {product.price_unit === "sqm" && labels.perSqm && (
+              <span className="text-[10.5px] font-normal text-[#8E9493] ms-0.5">{labels.perSqm}</span>
+            )}
+            {product.price_unit === "set" && labels.perSet && (
+              <span className="text-[10.5px] font-normal text-[#8E9493] ms-0.5">{labels.perSet}</span>
             )}
           </span>
         </span>

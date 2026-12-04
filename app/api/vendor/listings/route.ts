@@ -2,32 +2,26 @@ import { NextResponse } from "next/server";
 import { notifyAdmins } from "@/app/api/_lib/notify";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { resolveVendorUser } from "@/app/api/vendor/_utils/auth";
-import { cleanExtras, cleanCategories, cleanCertificates, cleanPatents, cleanOrigin, cleanShipsTo } from "@/lib/listings/extras";
+import { cleanExtras, cleanCategories, cleanCertificates, cleanPatents, cleanOrigin, cleanShipsTo, listingCategory } from "@/lib/listings/extras";
 import { TERMS_VERSIONS } from "@/lib/legal/terms";
 import { cleanOptionGroups, cleanPricing } from "@/lib/listings/configure";
+import { cleanHsCode, cleanMoq, cleanPackaging } from "@/lib/listings/factoryDetails";
+import { cleanFx, currencyOf, formatVendorMoney, fromSar, fxFactor, mapOptionPrices, toSar } from "@/lib/listings/fx";
+
+/** The rate Nooi prices listings with today (platform_settings, admin Settings). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function fxNow(adminClient: any) {
+  const { data } = await adminClient.from("platform_settings").select("fx_rates, fx_buffer_percent").eq("id", 1).maybeSingle();
+  return cleanFx({ rates: data?.fx_rates, buffer_percent: data?.fx_buffer_percent });
+}
 import { cleanDraftDrawings, cleanSizeNote, cleanSizeRanges } from "@/lib/listings/factory";
+import { bigPriceChange, priceChangePercent } from "@/lib/listings/priceChange";
 
-const CATEGORY_MAP: Record<
-  string,
-  { typeId: string; category: string; canvasModelId: string }
-> = {
-  sofas: { typeId: "sofa", category: "living", canvasModelId: "sofa-boca-tommy" },
-  tables: { typeId: "coffee-table", category: "living", canvasModelId: "table_marble_01" },
-  chairs: { typeId: "armchair", category: "living", canvasModelId: "armchair" },
-  storage: { typeId: "bookshelf", category: "living", canvasModelId: "bookshelf" },
-  rugs: { typeId: "rug", category: "living", canvasModelId: "rug" },
-  "décor accents": { typeId: "vase", category: "decor", canvasModelId: "vase" },
-  decor: { typeId: "vase", category: "decor", canvasModelId: "vase" },
-};
-
+/** The form's category → furniture type, grouping and default 3D model (lib/listings/extras). */
 function getCategoryInfo(rawCat: string) {
-  const normalized = (rawCat || "").toLowerCase().trim();
-  for (const [key, val] of Object.entries(CATEGORY_MAP)) {
-    if (normalized.includes(key)) {
-      return val;
-    }
-  }
-  return { typeId: "armchair", category: "living", canvasModelId: "armchair" };
+  const c = listingCategory(rawCat);
+  if (c) return { typeId: c.type, category: c.group.toLowerCase(), canvasModelId: c.model };
+  return { typeId: "armchair", category: "seating", canvasModelId: "armchair" };
 }
 
 const PHOTO_SIDES = ["front", "left", "back", "right"];
@@ -179,6 +173,16 @@ export async function GET(req: Request) {
         price_unit,
         min_width_cm,
         max_width_cm,
+        min_height_cm,
+        max_height_cm,
+        sqm_mode,
+        min_area_m2,
+        set_contents,
+        min_order_qty,
+        packaging,
+        hs_code,
+        currency,
+        fx_factor,
         options,
         created_at,
         listing_status,
@@ -356,7 +360,12 @@ export async function POST(req: Request) {
 
     // 2. Map category to taxonomy
     const { typeId, category: catGroup, canvasModelId } = getCategoryInfo(category);
-    const parsedPrice = parseFloat(price) || 0;
+    // The vendor enters prices in its own currency; shoppers pay SAR at
+    // Nooi's fixed rate (lib/listings/fx). The factor is kept on the listing.
+    const currency = currencyOf(body.currency);
+    const factor = fxFactor(currency, await fxNow(adminClient));
+    const vendorPrice = parseFloat(price) || 0;
+    const parsedPrice = toSar(vendorPrice, factor);
     const leadDays =
       type === "In stock"
         ? 3
@@ -382,7 +391,13 @@ export async function POST(req: Request) {
         ...cleanExtras(category, body),
         // per piece / per metre of width, and shopper options (lib/listings/configure)
         ...cleanPricing(body, cleanDimensions(dimensions_cm)?.width ?? null),
-        options: cleanOptionGroups(body.options),
+        options: mapOptionPrices(cleanOptionGroups(body.options), (n) => toSar(n, factor)),
+        currency,
+        fx_factor: factor,
+        // Minimum order, packing and HS code (lib/listings/factoryDetails).
+        min_order_qty: cleanMoq(body.min_order_qty),
+        packaging: cleanPackaging(body.packaging),
+        hs_code: cleanHsCode(body.hs_code),
         // Made-to-measure guidance and the vendor's drawings (lib/listings/factory):
         // size ranges and a note shoppers see as guidance; drawings stay private.
         size_ranges: cleanSizeRanges(body.size_ranges),
@@ -522,11 +537,15 @@ export async function POST(req: Request) {
  */
 
 type ListingRow = {
+  base_price?: number | string | null;
+  price_history?: unknown;
   id: string;
   title: string;
   listing_status: string;
   review_note: string | null;
   specs_json: Record<string, unknown> | null;
+  currency?: string | null;
+  fx_factor?: number | string | null;
 };
 
 async function vendorContext(req: Request) {
@@ -553,7 +572,7 @@ async function ownListings(
   if (retailerIds.length === 0 || ids.length === 0) return [];
   const { data } = await adminClient
     .from("products")
-    .select("id, title, listing_status, review_note, specs_json")
+    .select("id, title, listing_status, review_note, specs_json, base_price, price_history, currency, fx_factor")
     .in("id", ids)
     .in("retailer_id", retailerIds);
   return (data || []) as ListingRow[];
@@ -595,10 +614,14 @@ export async function PATCH(req: Request) {
       if (body.origin !== undefined) Object.assign(edits, cleanOrigin(body.origin, body.origin_country));
       if (body.ships_to !== undefined) edits.ships_to = cleanShipsTo(body.ships_to);
       if (body.price_unit !== undefined) Object.assign(edits, cleanPricing(body, Number(body.width_cm) || null));
-      if (body.options !== undefined) edits.options = cleanOptionGroups(body.options);
-      newPrice = body.price !== undefined ? parseFloat(body.price) : NaN;
-      if (!Number.isNaN(newPrice)) {
-        if (!(newPrice > 0)) return NextResponse.json({ success: false, error: "Price must be above zero." }, { status: 400 });
+      // Edits are one listing at a time; prices come in the listing's own
+      // currency and are stored in SAR with the listing's factor.
+      const factor = Number(listings[0].fx_factor) > 0 ? Number(listings[0].fx_factor) : 1;
+      if (body.options !== undefined) edits.options = mapOptionPrices(cleanOptionGroups(body.options), (n) => toSar(n, factor));
+      const entered = body.price !== undefined ? parseFloat(body.price) : NaN;
+      if (!Number.isNaN(entered)) {
+        if (!(entered > 0)) return NextResponse.json({ success: false, error: "Price must be above zero." }, { status: 400 });
+        newPrice = toSar(entered, factor);
         edits.base_price = newPrice;
       }
     }
@@ -628,6 +651,12 @@ export async function PATCH(req: Request) {
           delete specs.unlisted_by_vendor;
           delete specs.status_before_unlist;
         }
+      } else if (action === "edit" && cur === "approved" && Object.keys(edits).length === 1 && "base_price" in edits) {
+        // A price-only change on a live listing publishes at once: it applies
+        // to new orders only (orders keep the price they were placed at, in
+        // order_items.unit_price). It's recorded, and Nooi is alerted when it
+        // moves by more than PRICE_ALERT (lib/listings/priceChange).
+        next = cur;
       } else {
         // resubmit / edit → review
         next = "pending";
@@ -635,9 +664,14 @@ export async function PATCH(req: Request) {
         delete specs.status_before_unlist;
       }
 
+      const oldPrice = Number(p.base_price);
+      const priceChange = !Number.isNaN(newPrice) && newPrice > 0 && oldPrice > 0 && newPrice !== oldPrice
+        ? { at: now, from: oldPrice, to: newPrice, by: userId } : null;
+
       specs.status = uiStatus(next);
       const { error } = await adminClient.from("products").update({
         ...edits,
+        ...(priceChange ? { price_history: [...(Array.isArray(p.price_history) ? p.price_history : []), priceChange].slice(-50) } : {}),
         listing_status: next,
         specs_json: specs,
         ...(next === "pending" && cur !== "pending" ? { submitted_at: now, review_note: null } : {}),
@@ -648,6 +682,14 @@ export async function PATCH(req: Request) {
         .update({ is_active: next !== "deactivated", ...(!Number.isNaN(newPrice) && newPrice > 0 ? { price: newPrice } : {}) })
         .eq("product_id", p.id);
       results.push({ id: p.id, status: uiStatus(next), listing_status: next });
+      if (priceChange && next === "approved" && bigPriceChange(priceChange.from, priceChange.to)) {
+        await notifyAdmins(adminClient, {
+          title: `Large price change: ${p.title}`,
+          message: `${priceChange.from} → ${priceChange.to} SAR${currencyOf(p.currency) !== "SAR" ? ` (${formatVendorMoney(fromSar(priceChange.from, Number(p.fx_factor)), p.currency)} → ${formatVendorMoney(fromSar(priceChange.to, Number(p.fx_factor)), p.currency)})` : ""} (${priceChangePercent(priceChange.from, priceChange.to)}). Live now for new orders.`,
+          type: "admin",
+          link: `/admin/listings?id=${p.id}`,
+        });
+      }
       if (next === "pending" && cur !== "pending") toReview.push({ id: p.id, title: p.title });
     }
 
@@ -671,7 +713,7 @@ export async function PATCH(req: Request) {
       ...(one ? { product: one } : {}),
       message: results.some(r => r.listing_status === "pending") && !results.some(r => r.listing_status === "deactivated")
         ? "Sent to Nooi for review."
-        : "Products updated",
+        : action === "edit" ? "New price is live for new orders. Orders already placed keep their price." : "Products updated",
     });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   } catch (err: any) {

@@ -21,24 +21,68 @@ import { COUNTRIES, isCountry } from "./countries";
 /** Marketplace chips — furniture_types.shop_group values. */
 export const SHOP_GROUPS = [
   "Seating", "Tables", "Storage", "Beds", "Lighting", "Decor", "Outdoor", "Bath", "Kitchen",
+  "Doors", "Windows", "Ceramics & Tiles", "Flooring",
 ] as const;
 export type ShopGroup = (typeof SHOP_GROUPS)[number];
 
+/**
+ * THE category list — one list for the listing form, grouped by the same shop
+ * groups shoppers filter by (and "Also show under" offers), so the two can't
+ * disagree. `type` is the furniture_types row (its 3D type and lead time);
+ * `model` the default 3D model until the vendor's own is made.
+ * Chinese labels for factories; the vendor area is translated later.
+ */
+export interface ListingCategory { value: string; label: string; zh: string; group: ShopGroup; type: string; model: string }
+export const LISTING_CATEGORIES: ListingCategory[] = [
+  { value: "Sofas", label: "Sofas", zh: "沙发", group: "Seating", type: "sofa", model: "sofa-boca-tommy" },
+  { value: "Chairs", label: "Armchairs & chairs", zh: "单椅", group: "Seating", type: "armchair", model: "armchair" },
+  { value: "Dining chairs", label: "Dining chairs", zh: "餐椅", group: "Seating", type: "dining-chair", model: "armchair" },
+  { value: "Tables", label: "Coffee & side tables", zh: "茶几 / 边几", group: "Tables", type: "coffee-table", model: "table_marble_01" },
+  { value: "Dining tables", label: "Dining tables", zh: "餐桌", group: "Tables", type: "dining-table", model: "table_marble_01" },
+  { value: "Storage", label: "Shelves & storage", zh: "柜类 / 收纳", group: "Storage", type: "bookshelf", model: "bookshelf" },
+  { value: "Wardrobes", label: "Wardrobes", zh: "衣柜", group: "Storage", type: "wardrobe", model: "bookshelf" },
+  { value: "Sideboards", label: "Sideboards & TV units", zh: "餐边柜 / 电视柜", group: "Storage", type: "sideboard", model: "bookshelf" },
+  { value: "Beds", label: "Beds", zh: "床", group: "Beds", type: "bed", model: "bed" },
+  { value: "Lighting", label: "Lighting", zh: "灯具", group: "Lighting", type: "floor-lamp", model: "floor-lamp" },
+  { value: "Rugs", label: "Rugs", zh: "地毯", group: "Decor", type: "rug", model: "rug" },
+  { value: "Décor accents", label: "Décor accents", zh: "装饰品", group: "Decor", type: "vase", model: "vase" },
+  { value: "Outdoor", label: "Outdoor furniture", zh: "户外家具", group: "Outdoor", type: "patio-set", model: "patio-set" },
+  { value: "Bath", label: "Bathroom", zh: "卫浴", group: "Bath", type: "sink", model: "sink" },
+  { value: "Kitchen cabinets", label: "Kitchen cabinets", zh: "橱柜", group: "Kitchen", type: "kitchen-cabinet", model: "kitchen-cabinet" },
+  { value: "Doors", label: "Doors", zh: "门", group: "Doors", type: "door", model: "door" },
+  { value: "Windows", label: "Windows", zh: "窗", group: "Windows", type: "window", model: "window" },
+  { value: "Ceramics & tiles", label: "Ceramics & tiles", zh: "瓷砖", group: "Ceramics & Tiles", type: "tiles", model: "tiles" },
+  { value: "Flooring", label: "Flooring", zh: "地板", group: "Flooring", type: "flooring", model: "flooring" },
+];
+
+/** The listing form's category (or an older free-text one) → its entry. */
+export function listingCategory(cat: string | null | undefined): ListingCategory | null {
+  const k = String(cat ?? "").toLowerCase().trim();
+  if (!k) return null;
+  const exact = LISTING_CATEGORIES.find(c => c.value.toLowerCase() === k || c.label.toLowerCase() === k);
+  if (exact) return exact;
+  // older values: "Décor accents", "decor", partial names
+  if (k.includes("decor") || k.includes("décor")) return LISTING_CATEGORIES.find(c => c.value === "Décor accents")!;
+  return LISTING_CATEGORIES.find(c => k.includes(c.value.toLowerCase())) ?? null;
+}
+
+/** A listing's category for people: its form label, from the type or stored category. */
+export function categoryLabel(typeId: string | null | undefined, category?: string | null): string {
+  const byType = LISTING_CATEGORIES.find(c => c.type === typeId);
+  if (byType) return byType.label;
+  const c = listingCategory(category);
+  if (c) return c.label;
+  const s = String(category ?? typeId ?? "").replace(/[-_]/g, " ");
+  return s ? s[0].toUpperCase() + s.slice(1) : "Uncategorised";
+}
+
 /** The vendor form's main-category dropdown → its shop group. */
-export const VENDOR_CATEGORY_GROUP: Record<string, ShopGroup> = {
-  sofas: "Seating",
-  chairs: "Seating",
-  tables: "Tables",
-  storage: "Storage",
-  rugs: "Decor",
-  "décor accents": "Decor",
-  decor: "Decor",
-};
+export const VENDOR_CATEGORY_GROUP: Record<string, ShopGroup> = Object.fromEntries(
+  LISTING_CATEGORIES.map(c => [c.value.toLowerCase(), c.group]),
+);
 
 export function groupOfVendorCategory(cat: string | null | undefined): ShopGroup | null {
-  const k = String(cat ?? "").toLowerCase().trim();
-  for (const [key, g] of Object.entries(VENDOR_CATEGORY_GROUP)) if (k.includes(key)) return g;
-  return null;
+  return listingCategory(cat)?.group ?? null;
 }
 
 export interface Certificate {
@@ -78,6 +122,13 @@ export const EMPTY_EXTRAS: ListingExtras = {
   origin_country: "SA",
   ships_to: ["SA"],
 };
+
+/** A new listing's starting extras for a vendor in this country: a factory in
+ *  China starts as "imported, made in China" (lib/vendor/country codes). */
+export function extrasForCountry(code: string): ListingExtras {
+  if (!code || code === "SA") return { ...EMPTY_EXTRAS };
+  return { ...EMPTY_EXTRAS, origin: "international", origin_country: isCountry(code) ? code : "" };
+}
 
 export const MAX_CERTIFICATES = 10;
 export const MAX_PATENTS = 5;

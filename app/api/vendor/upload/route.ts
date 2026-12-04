@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { resolveVendorUser } from "@/app/api/vendor/_utils/auth";
+import { docTypes } from "@/lib/vendor/country";
 
 export async function POST(req: Request) {
   try {
@@ -158,8 +159,10 @@ export async function POST(req: Request) {
       kind = "trade_licence";
       defaultLabel = "Trade licence";
     } else {
-      kind = docType;
-      defaultLabel = docType;
+      // other countries' documents (lib/vendor/country): business_licence, legal_rep_id …
+      const known = [...docTypes("CN"), ...docTypes("OTHER")].find(t => t.kind === docType);
+      kind = known ? known.kind : docType.replace(/[^a-z_]/gi, "").slice(0, 40) || "document";
+      defaultLabel = known ? known.label : kind;
     }
 
     const docExt = extension || "pdf";

@@ -38,7 +38,8 @@ import ShopHeader from "@/components/marketplace/ShopHeader";
 import ProductCredentials from "@/components/marketplace/ProductCredentials";
 import ProductConfigurator from "@/components/marketplace/ProductConfigurator";
 import FavouriteButton from "@/components/FavouriteButton";
-import { configKey, priceLine } from "@/lib/listings/configure";
+import { configKey, priceLine, pricingOf, HEIGHT_LIMITS } from "@/lib/listings/configure";
+import { packagingLine } from "@/lib/listings/factoryDetails";
 import { addCartLine, clampWidth, lineConfig, listedWidthCm } from "@/lib/listings/cartLine";
 import { useLanguage } from "@/lib/i18n/useTranslations";
 import { useCartStore } from "@/lib/store/cart.store";
@@ -75,6 +76,8 @@ const COPY = {
     backToShop: "Back to marketplace", dimensions: "Dimensions", material: "Material", usualSizes: "Usual sizes", sizeNote: "Sizes",
     sku: "SKU", leadTime: "Lead time", days: "days", vendor: "Vendor",
     category: "Category", from: "from",
+    perSqm: "per m²", perSet: "per set", setContents: "One set contains", minOrder: "Minimum order",
+    minOrderNote: (n: string) => `Minimum order: ${n}`, packing: "Packing", hsCode: "HS code", pieces: "pieces",
   },
   ar: {
     marketplace: "المتجر", photos: "الصور", view3d: "ثلاثي الأبعاد", finish: "التشطيب",
@@ -89,6 +92,8 @@ const COPY = {
     backToShop: "العودة إلى المتجر", dimensions: "الأبعاد", material: "الخامة", usualSizes: "المقاسات المعتادة", sizeNote: "المقاسات",
     sku: "رمز المنتج", leadTime: "مدة التجهيز", days: "يوم", vendor: "المورد",
     category: "الفئة", from: "من",
+    perSqm: "لكل م²", perSet: "للطقم", setContents: "يحتوي الطقم على", minOrder: "الحد الأدنى للطلب",
+    minOrderNote: (n: string) => `الحد الأدنى للطلب: ${n}`, packing: "التغليف", hsCode: "رمز النظام المنسق", pieces: "قطع",
   },
 } as const;
 
@@ -117,6 +122,8 @@ function ProductDetailInner() {
   const [more, setMore] = useState<MarketplaceProduct[]>([]);
   // made to measure / options (lib/listings/configure)
   const [widthCm, setWidthCm] = useState<number | null>(null);
+  const [heightCm, setHeightCm] = useState<number | null>(null);
+  const [areaM2, setAreaM2] = useState<number>(1);
   const [picked, setPicked] = useState<Record<string, string>>({});
 
   const toArabicDigits = useCallback(
@@ -142,6 +149,8 @@ function ProductDetailInner() {
         const live = p?.variants.filter(v => v.is_active !== false) ?? [];
         const first = live.find(v => v.stock_quantity > 0) ?? live[0];
         setVariantId(first?.id ?? null);
+        // a listing with a minimum order starts at it
+        setQty(Math.max(1, p?.min_order_qty ?? 1));
       })
       .catch(err => {
         if (!cancelled) console.error("[pdp] load failed:", err);
@@ -208,17 +217,22 @@ function ProductDetailInner() {
 
   // The piece as configured: width (per-metre listings) and options.
   const perMetre = product?.price_unit === "metre";
+  const perSqm = product?.price_unit === "sqm";
+  const sqmByArea = perSqm && product?.sqm_mode === "area";
+  const moq = Math.max(1, product?.min_order_qty ?? 1);
   const listedW = listedWidthCm(variant);
   const listing = useMemo(() => ({
-    price_unit: product?.price_unit ?? "unit",
-    min_width_cm: product?.min_width_cm ?? null,
-    max_width_cm: product?.max_width_cm ?? null,
+    ...pricingOf(product as unknown as Record<string, unknown>),
     options: product?.options ?? [],
   }), [product]);
-  const width = perMetre ? clampWidth(listing, widthCm ?? listedW ?? 100) : null;
+  const width = perMetre || (perSqm && !sqmByArea)
+    ? clampWidth(listing, widthCm ?? (perMetre ? listedW : listing.min_width_cm) ?? 100)
+    : null;
+  const hMin = listing.min_height_cm ?? HEIGHT_LIMITS.min, hMax = listing.max_height_cm ?? HEIGHT_LIMITS.max;
+  const height = perSqm && !sqmByArea ? Math.round(Math.max(hMin, Math.min(hMax, heightCm ?? hMin))) : null;
   const config = useMemo(
-    () => lineConfig(listing, listedW, { width_cm: width, options: picked }),
-    [listing, listedW, width, picked],
+    () => lineConfig(listing, listedW, { width_cm: width, height_cm: height, area_m2: sqmByArea ? areaM2 : null, options: picked }),
+    [listing, listedW, width, height, sqmByArea, areaM2, picked],
   );
   const priced = useMemo(
     () => (variant ? priceLine({ ...listing, width_cm: listedW }, Number(variant.price), config) : null),
@@ -241,6 +255,7 @@ function ProductDetailInner() {
       config,
       quantity,
       max: variant.stock_quantity - other,
+      minQty: moq,
       product: {
         title: product.title,
         retailer_name: product.retailer?.name ?? undefined,
@@ -248,7 +263,7 @@ function ProductDetailInner() {
         image: variant.images?.[0],
       },
     });
-  }, [product, variant, cartItems, config, listing, listedW]);
+  }, [product, variant, cartItems, config, listing, listedW, moq]);
 
   // ── Render ─────────────────────────────────────────────────────────────────
 
@@ -403,11 +418,17 @@ function ProductDetailInner() {
             <div className="mt-4 text-[24px] font-semibold text-[#004643]">
               {money(unitPrice)}
             </div>
-            {perMetre && (
+            {(perMetre || perSqm || product.price_unit === "set") && (
               <span className="mt-0.5 text-[12px] text-[#8E9493]">
-                {money(Number(variant?.price ?? product.from_price))} {isArabic ? "لكل متر من العرض" : "per metre of width"}
+                {money(Number(variant?.price ?? product.from_price))}{" "}
+                {perMetre ? (isArabic ? "لكل متر من العرض" : "per metre of width") : perSqm ? t.perSqm : t.perSet}
+                {perSqm && priced?.ok && priced.area_m2 ? ` · ${num(priced.area_m2)} m²` : ""}
               </span>
             )}
+            {product.price_unit === "set" && product.set_contents && (
+              <span className="mt-0.5 text-[12px] text-[#646968]">{t.setContents}: {product.set_contents}</span>
+            )}
+            {moq > 1 && <span className="mt-0.5 text-[12px] text-[#646968]">{t.minOrderNote(num(moq))}</span>}
 
             {product.description && (
               <p className="mt-3 text-[13px] leading-relaxed text-[#4B4F4F]">{product.description}</p>
@@ -425,7 +446,7 @@ function ProductDetailInner() {
                   {product.variants.map(v => (
                     <button
                       key={v.id}
-                      onClick={() => { setVariantId(v.id); setQty(1); }}
+                      onClick={() => { setVariantId(v.id); setQty(moq); }}
                       aria-pressed={v.id === variant?.id}
                       className={`px-3 py-1.5 rounded-full border text-[12px] transition-colors
                         ${v.id === variant?.id
@@ -443,9 +464,14 @@ function ProductDetailInner() {
               </div>
             )}
 
-            {(perMetre || (product.options?.length ?? 0) > 0) && (
+            {(perMetre || perSqm || (product.options?.length ?? 0) > 0) && (
               <ProductConfigurator
                 perMetre={perMetre}
+                sqm={perSqm ? {
+                  mode: sqmByArea ? "area" : "dimensions",
+                  minHeight: hMin, maxHeight: hMax, height: height ?? hMin, onHeight: setHeightCm,
+                  area: areaM2, onArea: setAreaM2, minArea: listing.min_area_m2 ?? null,
+                } : undefined}
                 minWidth={product.min_width_cm ?? 20}
                 maxWidth={product.max_width_cm ?? 1500}
                 width={width ?? 0}
@@ -463,7 +489,7 @@ function ProductDetailInner() {
             <div className="mt-6 flex items-center gap-2.5 flex-wrap">
               <div className="flex items-center gap-1 px-1.5 py-1 rounded-full border border-[#D5DBDA] bg-[#F1F4F4]">
                 <button
-                  onClick={() => setQty(q => Math.max(1, q - 1))}
+                  onClick={() => setQty(q => Math.max(moq, q - 1))}
                   aria-label="Decrease quantity"
                   className="w-7 h-7 flex items-center justify-center rounded-full text-[#004643] hover:bg-white"
                 >
@@ -565,6 +591,10 @@ function ProductDetailInner() {
                 // made-to-measure guidance from the vendor; the factory confirms sizes
                 sizeGuidance(product.size_ranges).length > 0 && { l: t.usualSizes, v: sizeGuidance(product.size_ranges).join(" · ") },
                 product.size_note && { l: t.sizeNote, v: product.size_note },
+                product.price_unit === "set" && product.set_contents && { l: t.setContents, v: product.set_contents },
+                moq > 1 && { l: t.minOrder, v: `${num(moq)} ${t.pieces}` },
+                packagingLine(product.packaging) && { l: t.packing, v: packagingLine(product.packaging)! },
+                product.hs_code && { l: t.hsCode, v: product.hs_code },
                 variant?.material && { l: t.material, v: variant.material },
                 variant?.sku && { l: t.sku, v: variant.sku },
                 { l: t.leadTime, v: `${num(product.lead_time_days)} ${t.days}` },

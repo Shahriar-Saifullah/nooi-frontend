@@ -4,23 +4,35 @@ import { Fragment, useEffect, useState, useCallback, useMemo, useRef } from "rea
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import VendorPaymentsPanel from "@/components/vendor/VendorPaymentsPanel";
+import StoreShippingSettings from "@/components/vendor/settings/StoreShippingSettings";
+import LegalDocumentsPanel from "@/components/vendor/settings/LegalDocumentsPanel";
+import PayoutAccountForm from "@/components/vendor/settings/PayoutAccountForm";
 import VendorSupportPanel from "@/components/support/SupportCenter";
 import NotificationBell from "@/components/NotificationBell";
 import ListingReviewActions, { listingUiStatus } from "@/components/vendor/ListingReviewActions";
 import ListingExtrasFields from "@/components/vendor/ListingExtrasFields";
 import ListingFactoryFields from "@/components/vendor/ListingFactoryFields";
 import ListingDrawingsSection from "@/components/factory/ListingDrawingsSection";
+import PriceChangeField from "@/components/vendor/PriceChangeField";
 import OrderFactoryPanel from "@/components/factory/OrderFactoryPanel";
+import FactoryProgressPanel from "@/components/vendor/orders/FactoryProgressPanel";
+import VendorReturnsPanel from "@/components/vendor/VendorReturnsPanel";
 import { EMPTY_LISTING_FACTORY, listingFactoryPayload, sizeRangesProblem, type ListingFactoryValue } from "@/lib/listings/factory";
+import ListingShippingFields from "@/components/vendor/ListingShippingFields";
+import { EMPTY_FACTORY_DETAILS, factoryDetailsPayload, factoryDetailsProblem, type FactoryDetailsValue } from "@/lib/listings/factoryDetails";
 import ListingOptionsFields, { EMPTY_PRICING, pricingPayload, pricingProblem, type ListingPricingValue } from "@/components/vendor/ListingOptionsFields";
 import StoreLogoField, { uploadVendorAsset } from "@/components/vendor/StoreLogoField";
 import TermsGate from "@/components/legal/TermsGate";
-import { EMPTY_EXTRAS, extrasProblem, type ListingExtras } from "@/lib/listings/extras";
+import { EMPTY_EXTRAS, LISTING_CATEGORIES, SHOP_GROUPS, categoryLabel, extrasForCountry, extrasProblem, type ListingExtras } from "@/lib/listings/extras";
+import { getVendorSettings, type VendorSettings } from "@/lib/api/vendorSettings";
+import { CURRENCIES, currencyLabel, currencyOf, formatVendorMoney, fromSar, netOfCommission, toSar, type Currency } from "@/lib/listings/fx";
 import { countryName } from "@/lib/listings/countries";
 import { requestApi } from "@/lib/api/http";
 import { openGlobalSearch } from "@/lib/search/search";
 import { useVendorStore } from "@/lib/store";
 import { createClient } from "@/utils/supabase/client";
+import { tr, useVendorLanguage } from "@/lib/i18n/vendor";
+import { saveVendorLanguage } from "@/lib/api/vendorSettings";
 import {
   getVendorOrders,
   dispatchVendorShipment,
@@ -144,6 +156,12 @@ export default function VendorDashboardView({
 }) {
   const router = useRouter();
   const pathname = usePathname();
+  // English / 简体中文 for the vendor area (lib/i18n/vendor); re-renders the whole view on change
+  const { lang, setLang } = useVendorLanguage();
+  const switchLang = (next: "en" | "zh") => {
+    setLang(next);
+    saveVendorLanguage(next).catch(() => undefined); // notifications follow it
+  };
 
   const activeNav = useMemo<VendorSection>(() => {
     if (pathname?.startsWith("/sell/orders")) return "orders";
@@ -166,7 +184,6 @@ export default function VendorDashboardView({
   const storeProfile = useVendorStore((state) => state.storeProfile);
   const setStoreProfile = useVendorStore((state) => state.setStoreProfile);
   const accountData = useVendorStore((state) => state.accountData);
-  const legalDocs = useVendorStore((state) => state.legalDocs);
   const submittedAt = useVendorStore((state) => state.submittedAt);
   const applicationStatus = useVendorStore((state) => state.applicationStatus);
   const stripeConnected = useVendorStore((state) => state.stripeConnected);
@@ -205,7 +222,11 @@ export default function VendorDashboardView({
     title: string;
     cat: string;
     kind: string;
+    /** in the listing's own currency */
     price: string;
+    currency?: Currency;
+    /** minimum order quantity */
+    moq?: number;
     stock: string;
     vars: Array<{ id: string; name: string; sku: string; stock: string }>;
     imgCount: number;
@@ -214,6 +235,8 @@ export default function VendorDashboardView({
     status: "pending_review" | "live" | "changes_requested" | "draft" | "deactivated";
     /** Why Nooi sent it back or took it off sale. */
     reviewNote?: string | null;
+    /** when it was sent for review */
+    submittedAt?: Date | null;
     /** live: shoppers can see it in 3D · making: Nooi is building it · none */
     model3d?: "live" | "making" | "none";
     updatedAt: Date;
@@ -238,10 +261,28 @@ export default function VendorDashboardView({
   const [nlStock, setNlStock] = useState("");
   /** More categories, origin, ships-to, certificates, patents. */
   const [nlExtras, setNlExtras] = useState<ListingExtras>(EMPTY_EXTRAS);
+  // the vendor's country: new listings start "imported, made in <country>" outside Saudi Arabia
+  const [vendorCountryCode, setVendorCountryCode] = useState("SA");
+  // Nooi's fixed rates and this vendor's commission (lib/listings/fx)
+  const [vendorFx, setVendorFx] = useState<VendorSettings["fx"] | null>(null);
+  const [commissionRate, setCommissionRate] = useState<number | null>(null);
+  const [nlCurrency, setNlCurrency] = useState<Currency>("SAR");
+  useEffect(() => {
+    let alive = true;
+    getVendorSettings().then(s => {
+      if (!alive) return;
+      setVendorCountryCode(s.country_code);
+      if (s.fx) { setVendorFx(s.fx); setNlCurrency(s.fx.default_currency); }
+      if (Number.isFinite(s.commission_rate)) setCommissionRate(s.commission_rate);
+      setNlExtras(prev => (prev === EMPTY_EXTRAS ? extrasForCountry(s.country_code) : prev));
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
   // made-to-measure size guidance and product drawings (lib/listings/factory)
   const [nlFactory, setNlFactory] = useState<ListingFactoryValue>(EMPTY_LISTING_FACTORY);
   /** Per piece / per metre of width, and shopper options (fabric, legs …). */
   const [nlPricing, setNlPricing] = useState<ListingPricingValue>(EMPTY_PRICING);
+  const [nlShip, setNlShip] = useState<FactoryDetailsValue>(EMPTY_FACTORY_DETAILS);
   const [nlVars, setNlVars] = useState<Array<{ id: string; name: string; sku: string; stock: string }>>([
     { id: "1", name: "Standard", sku: "", stock: "" },
   ]);
@@ -259,6 +300,8 @@ export default function VendorDashboardView({
     n: string; // name
     q: number; // qty
     p: number; // unit price
+    vc?: string; // vendor's currency
+    vp?: number | null; // vendor's unit price in that currency, locked at order time
     d: string; // ship date label
     m?: string; // material
     c?: string; // colour
@@ -292,6 +335,8 @@ export default function VendorDashboardView({
 
   // ── ORDER STATE ───────────────────────────────────────────────────────────
   const isFactory = (storeProfile.fulfillmentType || "Factory").toLowerCase() !== "retailer";
+  // Factories outside Saudi Arabia hand the goods to Nooi (FOB / EXW) instead of shipping with a carrier.
+  const handsOver = isFactory && vendorCountryCode !== "SA";
   const [orders, setOrders] = useState<VendorOrder[]>([]);
   // Track order IDs that the vendor has locally advanced so the polling sync
   // never overwrites those changes with stale API data.
@@ -447,7 +492,7 @@ export default function VendorDashboardView({
     paid: "Start processing",
     materials: "Mark in production",
     production: "Send to quality check",
-    qc: "Mark ready to ship",
+    qc: handsOver ? "Mark ready for handover" : "Mark ready to ship",
     processing: "Add tracking and ship",
     ready: "Add tracking and ship",
   };
@@ -456,9 +501,9 @@ export default function VendorDashboardView({
     materials:  { bg: "#F0FFFE", fg: "#004743", dot: "#00817B", label: "Materials" },
     production: { bg: "#F0FFFE", fg: "#004743", dot: "#00817B", label: "In production" },
     qc:         { bg: "#F0FFFE", fg: "#004743", dot: "#00817B", label: "Quality check" },
-    ready:      { bg: "#F0FFFE", fg: "#004743", dot: "#00817B", label: "Ready to ship" },
+    ready:      { bg: "#F0FFFE", fg: "#004743", dot: "#00817B", label: handsOver ? "Ready for handover" : "Ready to ship" },
     processing: { bg: "#F0FFFE", fg: "#004743", dot: "#00817B", label: "Processing" },
-    shipped:    { bg: "#F1F4F4", fg: "#343837", dot: "#8E9493", label: "Shipped" },
+    shipped:    { bg: "#F1F4F4", fg: "#343837", dot: "#8E9493", label: handsOver ? "Handed over to Nooi" : "Shipped" },
     delivered:  { bg: "#F4FFF6", fg: "#124525", dot: "#437E54", label: "Delivered" },
     rts:        { bg: "#FFFAF9", fg: "#812F28", dot: "#A0483E", label: "Returned to sender" },
   };
@@ -728,9 +773,12 @@ export default function VendorDashboardView({
           const apiProducts = data.products.map((p: any) => ({
             id: p.id,
             title: p.title,
-            cat: p.category || "General",
+            cat: categoryLabel(p.type_id, p.category),
             kind: p.specs_json?.kind || "Made to order",
-            price: String(p.base_price),
+            // shown and edited in the vendor's own currency
+            price: String(fromSar(Number(p.base_price) || 0, Number(p.fx_factor) || 1)),
+            currency: currencyOf(p.currency),
+            moq: Math.max(1, Number(p.min_order_qty) || 1),
             stock: String(p.specs_json?.stock || "10"),
             vars: (p.product_variants || []).map((v: any) => ({
               id: v.id,
@@ -752,6 +800,7 @@ export default function VendorDashboardView({
             description: p.description || "",
             status: listingUiStatus(p.listing_status),
             reviewNote: p.review_note ?? null,
+            submittedAt: p.submitted_at ? new Date(p.submitted_at) : null,
             model3d: p.specs_json?.model_url
               ? "live"
               : ((p.product_model_jobs || []) as { status: string }[]).some((j) => ["queued", "processing", "review"].includes(j.status))
@@ -817,9 +866,11 @@ export default function VendorDashboardView({
             const deliverTo = s.deliver_to || {};
 
             const lines: OrderLine[] = (s.items || []).map((it: any) => ({
-              n: it.title || "Furniture Item",
+              n: it.config_label ? `${it.title || "Furniture Item"} — ${it.config_label}` : (it.title || "Furniture Item"),
               q: it.quantity || 1,
-              p: Math.round((Number(s.value) / (Number(s.item_count) || 1)) || 0),
+              p: it.unit_price != null ? Number(it.unit_price) : Math.round((Number(s.value) / (Number(s.item_count) || 1)) || 0),
+              vc: it.vendor_currency || "SAR",
+              vp: it.vendor_unit_price ?? null,
               d: dueFormatted,
               m: it.sku || "Standard",
               c: it.color || "Standard",
@@ -1115,9 +1166,10 @@ export default function VendorDashboardView({
     setNlKind(fulfillmentType === "Factory" ? "Made to order" : "In stock");
     setNlPrice("");
     setNlDims({ width: "", depth: "", height: "" });
-    setNlExtras(EMPTY_EXTRAS);
+    setNlExtras(extrasForCountry(vendorCountryCode));
     setNlFactory(EMPTY_LISTING_FACTORY);
     setNlPricing(EMPTY_PRICING);
+    setNlShip(EMPTY_FACTORY_DETAILS);
     setNlStock("");
     setNlVars([{ id: "1", name: "Standard", sku: "", stock: "" }]);
     setNlImages([]);
@@ -1240,9 +1292,10 @@ export default function VendorDashboardView({
         {
           id: String(Date.now()),
           title: nlTitle.trim(),
-          cat: nlCat === "Choose" ? "Uncategorised" : nlCat,
+          cat: nlCat === "Choose" ? "Uncategorised" : categoryLabel(null, nlCat),
           kind: nlKind,
           price: nlPrice,
+          currency: nlCurrency,
           stock: nlStock,
           vars: nlVars,
           imgCount: validImages.length,
@@ -1298,6 +1351,7 @@ export default function VendorDashboardView({
           category: nlCat === "Choose" ? "Sofas" : nlCat,
           type: nlKind,
           price: nlPrice,
+          currency: nlCurrency,
           stock: nlStock,
           variants: nlVars,
           images: finalImages,
@@ -1321,6 +1375,7 @@ export default function VendorDashboardView({
           ships_to: nlExtras.ships_to,
           ...listingFactoryPayload(nlFactory),
           ...pricingPayload(nlPricing),
+          ...factoryDetailsPayload(nlShip),
           storeName,
           businessName: accountData.businessName || storeName,
           workEmail,
@@ -1336,9 +1391,11 @@ export default function VendorDashboardView({
       const newProductEntry = {
         id: created.id,
         title: created.title || nlTitle.trim(),
-        cat: created.category || (nlCat === "Choose" ? "Sofas" : nlCat),
+        cat: categoryLabel(created.type_id, nlCat === "Choose" ? created.category : nlCat),
         kind: created.specs_json?.kind || nlKind,
-        price: String(created.base_price || nlPrice),
+        price: nlPrice,
+        currency: nlCurrency,
+        moq: Math.max(1, Number(nlShip.min_order_qty) || 1),
         stock: String(created.specs_json?.stock || nlStock),
         vars: (created.variants || nlVars || []).map((v: any, idx: number) => ({
           id: v.id || String(idx + 1),
@@ -1370,9 +1427,6 @@ export default function VendorDashboardView({
       setIsPublishing(false);
     }
   };
-
-  const crNumber = legalDocs.commercialRegistrationNumber || "2645345354";
-  const vatNumber = legalDocs.vatNumber || "426284128418821";
 
   return (
     <div
@@ -1424,7 +1478,7 @@ export default function VendorDashboardView({
                 padding: "2px 8px",
               }}
             >
-              Vendor
+              {tr("Vendor")}
             </span>
           </div>
 
@@ -1509,7 +1563,7 @@ export default function VendorDashboardView({
                 <span style={{ display: "flex", alignItems: "center", justifyContent: "center", color: active ? "#004643" : "#8E9493" }}>
                   <NavIcon name={item.icon} />
                 </span>
-                <span style={{ flex: 1 }}>{item.label}</span>
+                <span style={{ flex: 1 }}>{tr(item.label)}</span>
                 {badgeCount !== undefined && (
                   <span
                     style={{
@@ -1638,7 +1692,7 @@ export default function VendorDashboardView({
                   <polyline points="16 17 21 12 16 7" />
                   <line x1="21" y1="12" x2="9" y2="12" />
                 </svg>
-                <span>Log out</span>
+                <span>{tr("Log out")}</span>
               </button>
             </div>
           )}
@@ -1700,7 +1754,7 @@ export default function VendorDashboardView({
               >
                 {ownerName}
               </span>
-              <span style={{ fontSize: "11px", color: "#646968" }}>Owner</span>
+              <span style={{ fontSize: "11px", color: "#646968" }}>{tr("Owner")}</span>
             </span>
             <svg
               width="14"
@@ -1773,11 +1827,21 @@ export default function VendorDashboardView({
               <circle cx="11" cy="11" r="8" />
               <path d="m21 21-4.35-4.35" />
             </svg>
-            <span style={{ color: "#8E9493" }}>Search orders, products</span>
+            <span style={{ color: "#8E9493" }}>{tr("Search orders, products")}</span>
             <span style={{ marginLeft: "auto", fontSize: "11px", color: "#8E9493" }}>⌘K</span>
           </div>
 
           <div style={{ flex: 1 }}></div>
+
+          {/* Language: English / 中文 */}
+          <div role="group" aria-label="Language" style={{ display: "flex", border: "1px solid #EAEDEC", borderRadius: "8px", overflow: "hidden", flexShrink: 0 }}>
+            {(["en", "zh"] as const).map((l) => (
+              <button key={l} type="button" onClick={() => switchLang(l)} aria-pressed={lang === l}
+                style={{ border: "none", padding: "7px 10px", fontSize: "12px", fontWeight: 600, cursor: "pointer", background: lang === l ? "#004643" : "#FFFFFF", color: lang === l ? "#FFFFFF" : "#343837" }}>
+                {l === "en" ? "EN" : "中文"}
+              </button>
+            ))}
+          </div>
 
           {/* Notifications — real ones from Nooi (orders, returns, payouts,
               reviews…) plus live "needs attention" items from this page */}
@@ -1852,7 +1916,7 @@ export default function VendorDashboardView({
               }}
             >
               <div style={{ flex: "1 1 260px", fontSize: "13px", color: "#563D00" }}>
-                <strong style={{ color: "#563D00" }}>Application in review.</strong> Decision expected by{" "}
+                <strong style={{ color: "#563D00" }}>{tr("Application in review.")}</strong> Decision expected by{" "}
                 {decisionDateFormatted}. Listing, orders and payouts unlock after approval.
               </div>
               <button
@@ -1869,7 +1933,7 @@ export default function VendorDashboardView({
                   cursor: "pointer",
                 }}
               >
-                View application
+                {tr("View application")}
               </button>
             </div>
           )}
@@ -1947,7 +2011,7 @@ export default function VendorDashboardView({
                     }}
                   >
                     <div style={{ fontSize: "16px", fontWeight: 600, color: "#101212" }}>
-                      Get your store ready
+                      {tr("Get your store ready")}
                     </div>
                     <div style={{ fontSize: "14px", color: "#4B4F4F", lineHeight: 1.5 }}>
                       Add your delivery regions and store details now, so you can list the moment you&apos;re approved.
@@ -1970,7 +2034,7 @@ export default function VendorDashboardView({
                           cursor: "pointer",
                         }}
                       >
-                        Set up store profile
+                        {tr("Set up store profile")}
                       </button>
                     </div>
                   </div>
@@ -2016,10 +2080,10 @@ export default function VendorDashboardView({
                     >
                       <div>
                         <div style={{ fontSize: "16px", fontWeight: 600, color: "#101212" }}>
-                          Start selling
+                          {tr("Start selling")}
                         </div>
                         <div style={{ fontSize: "13px", color: "#646968", marginTop: "2px" }}>
-                          Four steps to your first order.
+                          {tr("Four steps to your first order.")}
                         </div>
                       </div>
 
@@ -2045,7 +2109,7 @@ export default function VendorDashboardView({
                         </span>
                         <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
                           <span style={{ fontSize: "14px", fontWeight: 600, color: "#343837" }}>
-                            Application approved
+                            {tr("Application approved")}
                           </span>
                           <span style={{ fontSize: "12px", color: "#646968" }}>
                             Approved{" "}
@@ -2082,7 +2146,7 @@ export default function VendorDashboardView({
                         </span>
                         <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
                           <span style={{ fontSize: "14px", fontWeight: 600, color: "#101212" }}>
-                            Add your bank account
+                            {tr("Add your bank account")}
                           </span>
                           <span style={{ fontSize: "12px", color: "#646968" }}>
                             Payouts go to your Saudi bank account (IBAN)
@@ -2103,7 +2167,7 @@ export default function VendorDashboardView({
                               cursor: "pointer",
                             }}
                           >
-                            Start
+                            {tr("Start")}
                           </button>
                         )}
                       </div>
@@ -2130,7 +2194,7 @@ export default function VendorDashboardView({
                         </span>
                         <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
                           <span style={{ fontSize: "14px", fontWeight: 600, color: "#101212" }}>
-                            Create your first listing
+                            {tr("Create your first listing")}
                           </span>
                           <span style={{ fontSize: "12px", color: "#646968" }}>
                             {products.length > 0
@@ -2153,7 +2217,7 @@ export default function VendorDashboardView({
                               cursor: "pointer",
                             }}
                           >
-                            Start
+                            {tr("Start")}
                           </button>
                         ) : null}
                       </div>
@@ -2180,7 +2244,7 @@ export default function VendorDashboardView({
                         </span>
                         <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
                           <span style={{ fontSize: "14px", fontWeight: 600, color: "#101212" }}>
-                            Set delivery regions
+                            {tr("Set delivery regions")}
                           </span>
                           <span style={{ fontSize: "12px", color: "#646968" }}>
                             {deliveryRegionsDone
@@ -2206,7 +2270,7 @@ export default function VendorDashboardView({
                               cursor: "pointer",
                             }}
                           >
-                            Start
+                            {tr("Start")}
                           </button>
                         ) : null}
                       </div>
@@ -2262,7 +2326,7 @@ export default function VendorDashboardView({
                           letterSpacing: "-0.025em",
                         }}
                       >
-                        Your first listing
+                        {tr("Your first listing")}
                       </div>
                       <div style={{ fontSize: "14px", color: "#C3F4F0", lineHeight: 1.5 }}>
                         Listings with a 3D model get placed in shoppers&apos; rooms. Add one with photos, price
@@ -2284,7 +2348,7 @@ export default function VendorDashboardView({
                           cursor: "pointer",
                         }}
                       >
-                        Create listing
+                        {tr("Create listing")}
                       </button>
                     </div>
                   </div>
@@ -2394,7 +2458,7 @@ export default function VendorDashboardView({
                     onClick={() => setActiveNav("orders")}>
                     <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "#4B4F4F" }}>
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4zM3 6h18M16 10a4 4 0 0 1-8 0"/></svg>
-                      <span style={{ fontSize: "13px" }}>Orders to fulfil</span>
+                      <span style={{ fontSize: "13px" }}>{tr("Orders to fulfil")}</span>
                     </div>
                     <div style={{ fontSize: "26px", fontWeight: 600, color: "#101212", letterSpacing: "-0.01em", lineHeight: 1.1 }}>
                       {toFulfilOrders.length}
@@ -2409,7 +2473,7 @@ export default function VendorDashboardView({
                     onClick={() => setActiveNav("products")}>
                     <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "#4B4F4F" }}>
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16zM3.27 6.96 12 12.01l8.73-5.05M12 22.08V12"/></svg>
-                      <span style={{ fontSize: "13px" }}>Live listings</span>
+                      <span style={{ fontSize: "13px" }}>{tr("Live listings")}</span>
                     </div>
                     <div style={{ fontSize: "26px", fontWeight: 600, color: "#101212", letterSpacing: "-0.01em", lineHeight: 1.1 }}>
                       {kpiListingsLive}
@@ -2428,7 +2492,7 @@ export default function VendorDashboardView({
                     onClick={() => setActiveNav("payments")}>
                     <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "#4B4F4F" }}>
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4M3 5v14a2 2 0 0 0 2 2h16v-5M18 12a2 2 0 0 0 0 4h4v-4z"/></svg>
-                      <span style={{ fontSize: "13px" }}>Next payout</span>
+                      <span style={{ fontSize: "13px" }}>{tr("Next payout")}</span>
                     </div>
                     <div style={{ fontSize: "26px", fontWeight: 600, color: "#101212", letterSpacing: "-0.01em", lineHeight: 1.1 }}>
                       SAR {kpiNextPayout.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -2444,16 +2508,16 @@ export default function VendorDashboardView({
                   {/* Orders to fulfil panel */}
                   <div style={{ background: "#FFFFFF", border: "1px solid #EAEDEC", borderRadius: "12px", display: "flex", flexDirection: "column", minWidth: 0 }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "16px 20px" }}>
-                      <span style={{ fontSize: "15px", fontWeight: 600, color: "#101212" }}>Orders to fulfil</span>
+                      <span style={{ fontSize: "15px", fontWeight: 600, color: "#101212" }}>{tr("Orders to fulfil")}</span>
                       <button type="button" onClick={() => setActiveNav("orders")}
                         style={{ background: "none", border: "none", color: "#004643", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
-                        View all
+                        {tr("View all")}
                       </button>
                     </div>
                     {toFulfilOrders.length === 0 ? (
                       <div style={{ padding: "40px 20px", textAlign: "center", color: "#646968", fontSize: "14px", display: "flex", flexDirection: "column", alignItems: "center", gap: "6px" }}>
-                        <span style={{ fontSize: "15px", fontWeight: 600, color: "#101212" }}>No orders to fulfil</span>
-                        <span style={{ fontSize: "13px" }}>New customer orders will appear here automatically.</span>
+                        <span style={{ fontSize: "15px", fontWeight: 600, color: "#101212" }}>{tr("No orders to fulfil")}</span>
+                        <span style={{ fontSize: "13px" }}>{tr("New customer orders will appear here automatically.")}</span>
                       </div>
                     ) : (
                       <div style={{ display: "flex", flexDirection: "column" }}>
@@ -2474,7 +2538,7 @@ export default function VendorDashboardView({
                               </span>
                               <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", background: badge.bg, color: badge.fg, fontSize: "11px", fontWeight: 600, padding: "2px 8px", borderRadius: "999px" }}>
                                 <span style={{ width: "5px", height: "5px", borderRadius: "999px", background: badge.dot }} />
-                                {badge.label}
+                                {tr(badge.label)}
                               </span>
                             </div>
                           );
@@ -2486,13 +2550,13 @@ export default function VendorDashboardView({
                   {/* Needs attention panel */}
                   <div style={{ background: "#FFFFFF", border: "1px solid #EAEDEC", borderRadius: "12px", display: "flex", flexDirection: "column", minWidth: 0 }}>
                     <div style={{ padding: "16px 20px", fontSize: "15px", fontWeight: 600, color: "#101212" }}>
-                      Needs attention
+                      {tr("Needs attention")}
                     </div>
                     {dynamicAlerts.length === 0 ? (
                       <div style={{ padding: "40px 20px", textAlign: "center", color: "#646968", fontSize: "14px", display: "flex", flexDirection: "column", alignItems: "center", gap: "6px" }}>
                         <span style={{ fontSize: "18px", color: "#437E54" }}>✓</span>
-                        <span style={{ fontSize: "15px", fontWeight: 600, color: "#101212" }}>All caught up</span>
-                        <span style={{ fontSize: "13px" }}>No items require your attention right now.</span>
+                        <span style={{ fontSize: "15px", fontWeight: 600, color: "#101212" }}>{tr("All caught up")}</span>
+                        <span style={{ fontSize: "13px" }}>{tr("No items require your attention right now.")}</span>
                       </div>
                     ) : (
                       <div style={{ display: "flex", flexDirection: "column" }}>
@@ -2519,8 +2583,8 @@ export default function VendorDashboardView({
                   {/* Net earnings bar chart */}
                   <div style={{ background: "#FFFFFF", border: "1px solid #EAEDEC", borderRadius: "12px", padding: "16px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", flexWrap: "wrap" }}>
-                      <span style={{ fontSize: "15px", fontWeight: 600, color: "#101212" }}>Net earnings</span>
-                      <span style={{ fontSize: "12px", color: "#646968" }}>Last 6 months · after 12% commission</span>
+                      <span style={{ fontSize: "15px", fontWeight: 600, color: "#101212" }}>{tr("Net earnings")}</span>
+                      <span style={{ fontSize: "12px", color: "#646968" }}>{tr("Last 6 months")}{commissionRate !== null ? ` · ${tr("after {n}% commission").replace("{n}", String(commissionRate))}` : ""}</span>
                     </div>
                     {kpiEarnings === 0 && orders.length === 0 ? (
                       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "160px", gap: "6px", textAlign: "center" }}>
@@ -2529,8 +2593,8 @@ export default function VendorDashboardView({
                           <line x1="12" y1="20" x2="12" y2="4" />
                           <line x1="6" y1="20" x2="6" y2="14" />
                         </svg>
-                        <span style={{ fontSize: "13px", fontWeight: 500, color: "#646968" }}>No earnings recorded yet</span>
-                        <span style={{ fontSize: "12px", color: "#8E9493" }}>Monthly breakdown will appear once your orders are fulfilled</span>
+                        <span style={{ fontSize: "13px", fontWeight: 500, color: "#646968" }}>{tr("No earnings recorded yet")}</span>
+                        <span style={{ fontSize: "12px", color: "#8E9493" }}>{tr("Monthly breakdown will appear once your orders are fulfilled")}</span>
                       </div>
                     ) : (
                       <div style={{ display: "flex", alignItems: "flex-end", gap: "12px", height: "160px", paddingTop: "8px" }}>
@@ -2560,10 +2624,10 @@ export default function VendorDashboardView({
                   {/* Listings summary */}
                   <div style={{ background: "#FFFFFF", border: "1px solid #EAEDEC", borderRadius: "12px", padding: "16px 20px", display: "flex", flexDirection: "column", gap: "14px" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-                      <span style={{ fontSize: "15px", fontWeight: 600, color: "#101212" }}>Listings</span>
+                      <span style={{ fontSize: "15px", fontWeight: 600, color: "#101212" }}>{tr("Listings")}</span>
                       <button type="button" onClick={() => setActiveNav("products")}
                         style={{ background: "none", border: "none", color: "#004643", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
-                        Manage
+                        {tr("Manage")}
                       </button>
                     </div>
 
@@ -2591,7 +2655,7 @@ export default function VendorDashboardView({
                       ].map((row) => (
                         <div key={row.l} style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "13px", color: "#4B4F4F" }}>
                           <span style={{ width: "8px", height: "8px", borderRadius: "2px", background: row.c, flexShrink: 0 }} />
-                          <span style={{ flex: 1 }}>{row.l}</span>
+                          <span style={{ flex: 1 }}>{tr(row.l)}</span>
                           <strong style={{ color: "#101212" }}>{row.n}</strong>
                         </div>
                       ))}
@@ -2611,8 +2675,8 @@ export default function VendorDashboardView({
                 {/* Header with manual refresh */}
                 <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }}>
                   <div>
-                    <h1 style={{ fontSize: "24px", fontWeight: 600, margin: 0, color: "#101212" }}>Orders</h1>
-                    <p style={{ margin: "2px 0 0", color: "#646968", fontSize: "14px" }}>Overdue orders are pinned to the top.</p>
+                    <h1 style={{ fontSize: "24px", fontWeight: 600, margin: 0, color: "#101212" }}>{tr("Orders")}</h1>
+                    <p style={{ margin: "2px 0 0", color: "#646968", fontSize: "14px" }}>{tr("Overdue orders are pinned to the top.")}</p>
                   </div>
                   <button
                     type="button"
@@ -2638,7 +2702,7 @@ export default function VendorDashboardView({
                       opacity: isRefreshing ? 0.6 : 1,
                       transition: "all 0.15s ease",
                     }}
-                    title="Refresh orders from server"
+                    title={tr("Refresh orders from server")}
                   >
                     <svg
                       width="14"
@@ -2668,11 +2732,11 @@ export default function VendorDashboardView({
                   <div style={{ background: "#FFFFFF", border: "1px solid #EAEDEC", borderRadius: "12px", overflow: "hidden" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: "12px", padding: "11px 20px", background: "#FBFCFC", borderBottom: "1px solid #EAEDEC", fontSize: "12px", fontWeight: 600, color: "#646968" }}>
                       <span style={{ width: "16px", flexShrink: 0 }} />
-                      <span style={{ flex: "1 1 180px" }}>Order</span>
-                      <span style={{ flex: "0 0 110px" }}>Placed</span>
-                      <span style={{ flex: "0 0 130px" }}>Value</span>
-                      <span style={{ flex: "0 0 170px" }}>Due date</span>
-                      <span style={{ flex: "0 0 130px" }}>Status</span>
+                      <span style={{ flex: "1 1 180px" }}>{tr("Order")}</span>
+                      <span style={{ flex: "0 0 110px" }}>{tr("Placed")}</span>
+                      <span style={{ flex: "0 0 130px" }}>{tr("Value")}</span>
+                      <span style={{ flex: "0 0 170px" }}>{tr("Due date")}</span>
+                      <span style={{ flex: "0 0 130px" }}>{tr("Status")}</span>
                     </div>
                     {[1, 2, 3].map((i) => (
                       <div key={i} style={{ display: "flex", alignItems: "center", gap: "12px", padding: "14px 20px", borderTop: i === 1 ? "none" : "1px solid #F1F4F4" }}>
@@ -2695,10 +2759,10 @@ export default function VendorDashboardView({
                     {selN > 0 && (
                       <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", background: "#101212", color: "#FFFFFF", borderRadius: "12px", padding: "10px 16px" }}>
                         <span style={{ fontSize: "13px", fontWeight: 600, flex: 1 }}>{selN} selected</span>
-                        <button type="button" onClick={() => { setShowPackingModal(true); setPackingExported(false); }} style={{ background: "#FFFFFF", color: "#101212", border: "none", borderRadius: "8px", padding: "7px 12px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>Export packing list</button>
-                        <button type="button" onClick={() => { const ids = Object.keys(selectedOrderIds); ids.forEach(id => handleCannotCompleteOrder(id)); }} style={{ background: "#812F28", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "7px 12px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>Can't complete</button>
-                        <button type="button" onClick={() => { const ids = Object.keys(selectedOrderIds); if (!confirm(`Remove ${ids.length} order${ids.length > 1 ? 's' : ''} from list?`)) return; setOrders(prev => prev.filter(o => !selectedOrderIds[o.id])); setSelectedOrderIds({}); showToast(`${ids.length} order${ids.length > 1 ? 's' : ''} removed.`); }} style={{ background: "#A0483E", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "7px 12px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>Delete</button>
-                        <button type="button" onClick={() => setSelectedOrderIds({})} style={{ background: "none", border: "none", color: "#D5DBDA", fontSize: "13px", cursor: "pointer" }}>Clear</button>
+                        <button type="button" onClick={() => { setShowPackingModal(true); setPackingExported(false); }} style={{ background: "#FFFFFF", color: "#101212", border: "none", borderRadius: "8px", padding: "7px 12px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>{tr("Export packing list")}</button>
+                        <button type="button" onClick={() => { const ids = Object.keys(selectedOrderIds); ids.forEach(id => handleCannotCompleteOrder(id)); }} style={{ background: "#812F28", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "7px 12px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>{tr("Can't complete")}</button>
+                        <button type="button" onClick={() => { const ids = Object.keys(selectedOrderIds); if (!confirm(`Remove ${ids.length} order${ids.length > 1 ? 's' : ''} from list?`)) return; setOrders(prev => prev.filter(o => !selectedOrderIds[o.id])); setSelectedOrderIds({}); showToast(`${ids.length} order${ids.length > 1 ? 's' : ''} removed.`); }} style={{ background: "#A0483E", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "7px 12px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>{tr("Delete")}</button>
+                        <button type="button" onClick={() => setSelectedOrderIds({})} style={{ background: "none", border: "none", color: "#D5DBDA", fontSize: "13px", cursor: "pointer" }}>{tr("Clear")}</button>
                       </div>
                     )}
 
@@ -2715,7 +2779,7 @@ export default function VendorDashboardView({
                         return (
                           <button key={t} type="button" onClick={() => setOrderTab(t)}
                             style={{ border: "none", background: active ? "#FFFFFF" : "transparent", boxShadow: active ? "0 1px 3px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.06)" : "none", color: active ? "#101212" : "#646968", borderRadius: "7px", padding: "6px 12px", fontSize: "13px", fontWeight: 500, cursor: "pointer", whiteSpace: "nowrap" }}>
-                            {t} <span style={{ color: "#8E9493" }}>{cnt}</span>
+                            {tr(t)} <span style={{ color: "#8E9493" }}>{cnt}</span>
                           </button>
                         );
                       })}
@@ -2726,17 +2790,17 @@ export default function VendorDashboardView({
                       {/* Table header */}
                       <div style={{ display: "flex", gap: "12px", padding: "10px 20px", background: "#FBFCFC", fontSize: "12px", fontWeight: 600, color: "#646968", borderRadius: "12px 12px 0 0" }}>
                         <span style={{ width: "18px", flexShrink: 0 }} />
-                        <span style={{ flex: "1 1 200px" }}>Order</span>
-                        <span style={{ flex: "0 0 110px" }}>Placed</span>
-                        <span style={{ flex: "0 0 130px" }}>Value</span>
-                        <span style={{ flex: "0 0 170px" }}>Due</span>
-                        <span style={{ flex: "0 0 130px" }}>Status</span>
+                        <span style={{ flex: "1 1 200px" }}>{tr("Order")}</span>
+                        <span style={{ flex: "0 0 110px" }}>{tr("Placed")}</span>
+                        <span style={{ flex: "0 0 130px" }}>{tr("Value")}</span>
+                        <span style={{ flex: "0 0 170px" }}>{tr("Due")}</span>
+                        <span style={{ flex: "0 0 130px" }}>{tr("Status")}</span>
                         <span style={{ width: "32px", flexShrink: 0 }} />
                       </div>
 
                       {/* Empty state */}
                       {filteredOrders.length === 0 && (
-                        <div style={{ padding: "40px 20px", textAlign: "center", color: "#646968", fontSize: "14px" }}>Nothing in this view. Switch to All to see every order.</div>
+                        <div style={{ padding: "40px 20px", textAlign: "center", color: "#646968", fontSize: "14px" }}>{tr("Nothing in this view. Switch to All to see every order.")}</div>
                       )}
 
                       {/* Order rows */}
@@ -2772,7 +2836,7 @@ export default function VendorDashboardView({
                               <span style={{ flex: "0 0 130px" }}>
                                 <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", background: badge.bg, color: badge.fg, fontSize: "11px", fontWeight: 600, padding: "2px 8px", borderRadius: "999px", whiteSpace: "nowrap" }}>
                                   <span style={{ width: "5px", height: "5px", borderRadius: "999px", background: badge.dot }} />
-                                  {badge.label}
+                                  {tr(badge.label)}
                                 </span>
                               </span>
                             </button>
@@ -2792,14 +2856,14 @@ export default function VendorDashboardView({
                                     style={{ display: "block", width: "100%", textAlign: "left", padding: "10px 14px", border: "none", background: "none", fontSize: "13px", color: "#101212", cursor: "pointer" }}
                                     onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = "#F8FAFC"; }}
                                     onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = "none"; }}>
-                                    Order details
+                                    {tr("Order details")}
                                   </button>
                                   <button type="button"
                                     onClick={() => handleCannotCompleteOrder(o.id)}
                                     style={{ display: "block", width: "100%", textAlign: "left", padding: "10px 14px", border: "none", background: "none", fontSize: "13px", color: "#812F28", cursor: "pointer" }}
                                     onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = "#FFF5F5"; }}
                                     onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = "none"; }}>
-                                    Can't complete
+                                    {tr("Can't complete")}
                                   </button>
                                   <div style={{ height: "1px", background: "#F1F4F4", margin: "2px 0" }} />
                                   <button type="button"
@@ -2807,7 +2871,7 @@ export default function VendorDashboardView({
                                     style={{ display: "block", width: "100%", textAlign: "left", padding: "10px 14px", border: "none", background: "none", fontSize: "13px", color: "#A0483E", cursor: "pointer" }}
                                     onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = "#FFF5F5"; }}
                                     onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = "none"; }}>
-                                    Delete
+                                    {tr("Delete")}
                                   </button>
                                 </div>
                               )}
@@ -2820,9 +2884,9 @@ export default function VendorDashboardView({
                 ) : (
                   /* New/pending vendor empty state */
                   <div style={{ background: "#FFFFFF", border: "1px dashed #D5DBDA", borderRadius: "12px", padding: "48px 24px", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px", textAlign: "center" }}>
-                    <div style={{ fontSize: "15px", fontWeight: 600 }}>No orders yet</div>
-                    <div style={{ fontSize: "13px", color: "#646968", maxWidth: "360px" }}>Orders appear here once a shopper buys one of your live listings.</div>
-                    <button type="button" onClick={() => { setActiveNav("products"); handleOpenNewListing(); }} style={{ marginTop: "6px", background: "#004643", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "9px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>Create a listing</button>
+                    <div style={{ fontSize: "15px", fontWeight: 600 }}>{tr("No orders yet")}</div>
+                    <div style={{ fontSize: "13px", color: "#646968", maxWidth: "360px" }}>{tr("Orders appear here once a shopper buys one of your live listings.")}</div>
+                    <button type="button" onClick={() => { setActiveNav("products"); handleOpenNewListing(); }} style={{ marginTop: "6px", background: "#004643", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "9px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>{tr("Create a listing")}</button>
                   </div>
                 )}
               </div>
@@ -2838,12 +2902,12 @@ export default function VendorDashboardView({
             const cntDeactivated = products.filter((p) => p.status === "deactivated").length;
 
             const TABS = [
-              { id: "all"         as const, label: `All ${products.length}` },
-              { id: "live"        as const, label: `Live ${cntLive}` },
-              { id: "pending"     as const, label: `Pending review ${cntPending}` },
-              { id: "changes"     as const, label: `Changes requested ${cntChanges}` },
-              { id: "draft"       as const, label: `Draft ${cntDraft}` },
-              { id: "deactivated" as const, label: `Deactivated ${cntDeactivated}` },
+              { id: "all"         as const, label: `${tr("All")} ${products.length}` },
+              { id: "live"        as const, label: `${tr("Live")} ${cntLive}` },
+              { id: "pending"     as const, label: `${tr("Pending review")} ${cntPending}` },
+              { id: "changes"     as const, label: `${tr("Changes requested")} ${cntChanges}` },
+              { id: "draft"       as const, label: `${tr("Draft")} ${cntDraft}` },
+              { id: "deactivated" as const, label: `${tr("Deactivated")} ${cntDeactivated}` },
             ];
 
             const filtered = products.filter((p) => {
@@ -2879,7 +2943,7 @@ export default function VendorDashboardView({
               return (
                 <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", background: s.bg, color: s.color, fontSize: "11px", fontWeight: 600, padding: "3px 9px", borderRadius: "999px", whiteSpace: "nowrap" }}>
                   <span style={{ width: "5px", height: "5px", borderRadius: "999px", background: s.dot, flexShrink: 0 }} />
-                  {s.label}
+                  {tr(s.label)}
                 </span>
               );
             };
@@ -2889,14 +2953,15 @@ export default function VendorDashboardView({
                 {/* Header */}
                 <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }}>
                   <div>
-                    <h1 style={{ fontSize: "24px", fontWeight: 600, margin: 0, color: "#101212" }}>Products</h1>
+                    <h1 style={{ fontSize: "24px", fontWeight: 600, margin: 0, color: "#101212" }}>{tr("Products")}</h1>
                     <p style={{ margin: "2px 0 0", color: "#646968", fontSize: "14px" }}>
-                      Title and image edits go to review; price and lead time publish immediately.
+                      Title, photo and description edits go to Nooi for review (usually within 2 working days). A new price on a live product
+                      applies to new orders straight away; orders already placed keep their price, and Nooi is told about changes over 15%.
                     </p>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                     <button type="button" style={{ background: "#FFFFFF", color: "#343837", border: "1px solid #D5DBDA", borderRadius: "8px", padding: "9px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
-                      Upload spreadsheet
+                      {tr("Upload spreadsheet")}
                     </button>
                     <button type="button" onClick={handleOpenNewListing} style={{ background: "#004643", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "9px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
                       + New listing
@@ -2923,23 +2988,22 @@ export default function VendorDashboardView({
                   <input
                     value={prodSearch}
                     onChange={(e) => setProdSearch(e.target.value)}
-                    placeholder="Search title or SKU"
+                    placeholder={tr("Search title or SKU")}
                     style={{ flex: "1 1 200px", maxWidth: "280px", padding: "8px 12px", border: "1px solid #D5DBDA", borderRadius: "8px", fontSize: "13px", background: "#FFFFFF", outline: "none" }}
                   />
                   <select aria-label="Category" value={prodCatFilter} onChange={(e) => setProdCatFilter(e.target.value)}
                     style={{ padding: "8px 12px", border: "1px solid #D5DBDA", borderRadius: "8px", fontSize: "13px", background: "#FFFFFF", color: "#343837", outline: "none", cursor: "pointer" }}>
-                    <option>All categories</option>
-                    <option>Sofas</option><option>Tables</option><option>Chairs</option>
-                    <option>Storage</option><option>Rugs</option><option>Décor accents</option>
+                    <option>{tr("All categories")}</option>
+                    {[...new Set(products.map(p => p.cat))].sort().map(c => <option key={c}>{c}</option>)}
                   </select>
                   <select aria-label="Type" value={prodTypeFilter} onChange={(e) => setProdTypeFilter(e.target.value)}
                     style={{ padding: "8px 12px", border: "1px solid #D5DBDA", borderRadius: "8px", fontSize: "13px", background: "#FFFFFF", color: "#343837", outline: "none", cursor: "pointer" }}>
-                    <option>All types</option>
-                    <option>Made to order</option><option>In stock</option><option>Custom size</option>
+                    <option>{tr("All types")}</option>
+                    <option>{tr("Made to order")}</option><option>{tr("In stock")}</option><option>{tr("Custom size")}</option>
                   </select>
                   <select aria-label="Sort"
                     style={{ padding: "8px 12px", border: "1px solid #D5DBDA", borderRadius: "8px", fontSize: "13px", background: "#FFFFFF", color: "#343837", outline: "none", cursor: "pointer" }}>
-                    <option>Recently updated</option>
+                    <option>{tr("Recently updated")}</option>
                   </select>
                 </div>
 
@@ -2965,13 +3029,14 @@ export default function VendorDashboardView({
                           {allSelected ? "✓" : someSelected ? "–" : ""}
                         </button>
                         <span style={{ width: "36px", flexShrink: 0 }} />
-                        <span style={{ flex: "1 1 180px" }}>Listing</span>
-                        <span style={{ flex: "0 0 110px" }}>Category</span>
-                        <span style={{ flex: "0 0 110px" }}>Type</span>
-                        <span style={{ flex: "0 0 140px" }}>Status</span>
-                        <span style={{ flex: "0 0 90px" }}>Price</span>
-                        <span style={{ flex: "0 0 90px" }}>Lead time</span>
-                        <span style={{ flex: "0 0 80px", textAlign: "right" }}>Updated</span>
+                        <span style={{ flex: "1 1 180px" }}>{tr("Listing")}</span>
+                        <span style={{ flex: "0 0 110px" }}>{tr("Category")}</span>
+                        <span style={{ flex: "0 0 110px" }}>{tr("Type")}</span>
+                        <span style={{ flex: "0 0 140px" }}>{tr("Status")}</span>
+                        <span style={{ flex: "0 0 120px" }}>{tr("Price · you get")}</span>
+                        <span style={{ flex: "0 0 70px" }}>3D</span>
+                        <span style={{ flex: "0 0 90px" }}>{tr("Lead time")}</span>
+                        <span style={{ flex: "0 0 80px", textAlign: "right" }}>{tr("Updated")}</span>
                         <span style={{ width: "32px", flexShrink: 0 }} />
                       </div>
                     );
@@ -3060,8 +3125,6 @@ export default function VendorDashboardView({
                           <span style={{ fontSize: "13px", fontWeight: 600, color: "#101212", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.title}</span>
                           <span style={{ fontSize: "11px", color: "#8E9493" }}>
                             {p.vars.find((v) => v.sku)?.sku || `AR-${p.id.slice(-4).toUpperCase()}`}
-                            {p.model3d === "live" && <span style={{ color: "#28603A" }}> · 3D ready</span>}
-                            {p.model3d === "making" && <span style={{ color: "#8A5A00" }}> · 3D model being made</span>}
                           </span>
                         </div>
 
@@ -3071,12 +3134,36 @@ export default function VendorDashboardView({
                         {/* Type column */}
                         <span style={{ flex: "0 0 110px", fontSize: "13px", color: "#4B4F4F", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.kind}</span>
 
-                        {/* Status */}
-                        <div style={{ flex: "0 0 140px" }}><StatusBadge status={p.status} /></div>
+                        {/* Status, with why and how long */}
+                        <div style={{ flex: "0 0 140px", display: "flex", flexDirection: "column", gap: "2px" }}>
+                          <StatusBadge status={p.status} />
+                          {p.status === "pending_review" && (
+                            <span style={{ fontSize: "11px", color: "#8E9493" }}>
+                              {p.submittedAt ? `Sent ${p.submittedAt.toLocaleDateString(undefined, { day: "numeric", month: "short" })} · ` : ""}usually 2 working days
+                            </span>
+                          )}
+                          {(p.status === "changes_requested" || p.status === "deactivated") && p.reviewNote && (
+                            <span title={p.reviewNote} style={{ fontSize: "11px", color: "#A0483E", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.reviewNote}</span>
+                          )}
+                        </div>
 
                         {/* Price */}
-                        <span style={{ flex: "0 0 90px", fontSize: "13px", fontWeight: 600, color: "#101212" }}>
-                          {p.price ? `SAR ${p.price}` : "—"}
+                        <div style={{ flex: "0 0 120px", display: "flex", flexDirection: "column", gap: "2px" }}>
+                          <span style={{ fontSize: "13px", fontWeight: 600, color: "#101212" }}>
+                            {p.price ? formatVendorMoney(Number(p.price), p.currency) : "—"}
+                          </span>
+                          {p.price && commissionRate !== null && (
+                            <span title={`After Nooi's ${commissionRate}% commission`} style={{ fontSize: "11px", color: "#28603A" }}>
+                              net {formatVendorMoney(netOfCommission(Number(p.price), commissionRate), p.currency)}
+                            </span>
+                          )}
+                          {(p.moq ?? 1) > 1 && <span style={{ fontSize: "11px", color: "#8E9493" }}>min. order {p.moq}</span>}
+                        </div>
+
+                        {/* 3D model */}
+                        <span title={p.model3d === "none" ? "Nooi makes a 3D model from your photos after approval" : undefined}
+                          style={{ flex: "0 0 70px", fontSize: "12px", color: p.model3d === "live" ? "#28603A" : p.model3d === "making" ? "#8A5A00" : "#8E9493" }}>
+                          {p.model3d === "live" ? "Ready" : p.model3d === "making" ? "Being made" : "Not yet"}
                         </span>
 
                         {/* Lead time */}
@@ -3107,7 +3194,7 @@ export default function VendorDashboardView({
                                 style={{ display: "block", width: "100%", textAlign: "left", padding: "10px 14px", border: "none", background: "none", fontSize: "13px", color: "#101212", cursor: "pointer" }}
                                 onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = "#F8FAFC"; }}
                                 onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = "none"; }}>
-                                Product details
+                                {tr("Product details")}
                               </button>
                               <div style={{ height: "1px", background: "#F1F4F4", margin: "2px 0" }} />
                               <button type="button"
@@ -3123,7 +3210,7 @@ export default function VendorDashboardView({
                                 style={{ display: "block", width: "100%", textAlign: "left", padding: "10px 14px", border: "none", background: "none", fontSize: "13px", color: "#A0483E", cursor: "pointer" }}
                                 onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = "#FFF5F5"; }}
                                 onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = "none"; }}>
-                                Delete
+                                {tr("Delete")}
                               </button>
                             </div>
                           )}
@@ -3150,9 +3237,9 @@ export default function VendorDashboardView({
                   return (
                     <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", background: "#101212", color: "#FFFFFF", borderRadius: "12px", padding: "10px 16px" }}>
                       <span style={{ fontSize: "13px", fontWeight: 600, flex: 1 }}>{selProdCount} selected</span>
-                      <button type="button" onClick={handleBatchUnlistProducts} style={{ background: "#FFFFFF", color: "#101212", border: "none", borderRadius: "8px", padding: "7px 12px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>Unlist from marketplace</button>
-                      <button type="button" onClick={handleBatchDeleteProducts} style={{ background: "#A0483E", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "7px 12px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>Delete</button>
-                      <button type="button" onClick={() => setSelectedProductIds({})} style={{ background: "none", border: "none", color: "#D5DBDA", fontSize: "13px", cursor: "pointer" }}>Clear</button>
+                      <button type="button" onClick={handleBatchUnlistProducts} style={{ background: "#FFFFFF", color: "#101212", border: "none", borderRadius: "8px", padding: "7px 12px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>{tr("Unlist from marketplace")}</button>
+                      <button type="button" onClick={handleBatchDeleteProducts} style={{ background: "#A0483E", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "7px 12px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>{tr("Delete")}</button>
+                      <button type="button" onClick={() => setSelectedProductIds({})} style={{ background: "none", border: "none", color: "#D5DBDA", fontSize: "13px", cursor: "pointer" }}>{tr("Clear")}</button>
                     </div>
                   );
                 })()}
@@ -3161,19 +3248,10 @@ export default function VendorDashboardView({
           })()}
 
           {/* ── SECTION 4: RETURNS ── */}
-          {activeNav === "returns" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-              <div>
-                <h1 style={{ fontSize: "24px", fontWeight: 600, margin: 0, color: "#101212" }}>Returns</h1>
-                <p style={{ margin: "2px 0 0", color: "#646968", fontSize: "14px" }}>
-                  Shopper claims on your orders. Returns are per item, not per order.
-                </p>
-              </div>
-            </div>
-          )}
+          {activeNav === "returns" && <VendorReturnsPanel />}
 
           {/* ── SECTION 5: PAYMENTS ── */}
-          {activeNav === "payments" && <VendorPaymentsPanel />}
+          {activeNav === "payments" && <VendorPaymentsPanel onEditAccount={() => { setActiveNav("settings"); setSettingsTab("payout"); }} />}
 
           {/* ── SECTION 6: SUPPORT ── */}
           {activeNav === "support" && <VendorSupportPanel key={ticketParam ?? ""} audience="vendor" initialTicketId={ticketParam} />}
@@ -3181,7 +3259,7 @@ export default function VendorDashboardView({
           {/* ── SECTION 7: SETTINGS ── */}
           {activeNav === "settings" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "16px", maxWidth: "760px" }}>
-              <h1 style={{ fontSize: "24px", fontWeight: 600, margin: 0, color: "#101212" }}>Settings</h1>
+              <h1 style={{ fontSize: "24px", fontWeight: 600, margin: 0, color: "#101212" }}>{tr("Settings")}</h1>
 
               {/* Settings Tabs */}
               <div style={{ display: "flex", gap: "20px", borderBottom: "1px solid #EAEDEC", overflowX: "auto" }}>
@@ -3200,7 +3278,7 @@ export default function VendorDashboardView({
                     whiteSpace: "nowrap",
                   }}
                 >
-                  Store profile
+                  {tr("Store profile")}
                 </button>
                 <button
                   type="button"
@@ -3217,7 +3295,7 @@ export default function VendorDashboardView({
                     whiteSpace: "nowrap",
                   }}
                 >
-                  Legal documents
+                  {tr("Legal documents")}
                 </button>
                 <button
                   type="button"
@@ -3234,7 +3312,7 @@ export default function VendorDashboardView({
                     whiteSpace: "nowrap",
                   }}
                 >
-                  Payout account
+                  {tr("Payout account")}
                 </button>
               </div>
 
@@ -3254,7 +3332,7 @@ export default function VendorDashboardView({
                   <StoreLogoField storeName={storeNameInput || storeName} />
 
                   <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "13px", fontWeight: 500, color: "#343837" }}>
-                    Store name
+                    {tr("Store name")}
                     <input
                       type="text"
                       value={storeNameInput}
@@ -3270,40 +3348,6 @@ export default function VendorDashboardView({
                       }}
                     />
                   </label>
-
-                  <div style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "13px", fontWeight: 500, color: "#343837" }}>
-                    Fulfilment type
-                    <div
-                      style={{
-                        padding: "10px 14px",
-                        border: "1px solid #EAEDEC",
-                        background: "#FBFCFC",
-                        borderRadius: "8px",
-                        fontSize: "14px",
-                        color: "#4B4F4F",
-                      }}
-                    >
-                      {fulfillmentType} · change via vendor support (affects open orders)
-                    </div>
-                  </div>
-
-                  <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "13px", fontWeight: 500, color: "#343837" }}>
-                    Delivery regions
-                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                      <span style={{ border: "1px solid #004643", background: "#F3FEFD", color: "#004643", borderRadius: "999px", padding: "4px 12px", fontSize: "13px" }}>
-                        Riyadh
-                      </span>
-                      <span style={{ border: "1px solid #004643", background: "#F3FEFD", color: "#004643", borderRadius: "999px", padding: "4px 12px", fontSize: "13px" }}>
-                        Jeddah
-                      </span>
-                      <span style={{ border: "1px solid #004643", background: "#F3FEFD", color: "#004643", borderRadius: "999px", padding: "4px 12px", fontSize: "13px" }}>
-                        Eastern Province
-                      </span>
-                      <span style={{ border: "1px solid #D5DBDA", color: "#4B4F4F", borderRadius: "999px", padding: "4px 12px", fontSize: "13px", cursor: "pointer" }}>
-                        + Add region
-                      </span>
-                    </div>
-                  </div>
 
                   <div style={{ display: "flex", alignItems: "center", gap: "12px", marginTop: "4px" }}>
                     <button
@@ -3321,9 +3365,14 @@ export default function VendorDashboardView({
                         cursor: "pointer",
                       }}
                     >
-                      Save changes
+                      {tr("Save changes")}
                     </button>
-                    {savedSuccess && <span style={{ fontSize: "13px", color: "#28603A" }}>✓ Changes saved</span>}
+                    {savedSuccess && <span style={{ fontSize: "13px", color: "#28603A" }}>{tr("✓ Changes saved")}</span>}
+                  </div>
+
+                  {/* Country, fulfilment type and how goods leave you — by country (components/vendor/settings) */}
+                  <div style={{ borderTop: "1px solid #F1F4F4", paddingTop: "14px" }}>
+                    <StoreShippingSettings fulfillmentLabel={String(fulfillmentType)} />
                   </div>
                 </div>
               )}
@@ -3331,90 +3380,14 @@ export default function VendorDashboardView({
               {/* Subtab 2: Legal documents */}
               {settingsTab === "legal" && (
                 <div style={{ background: "#FFFFFF", border: "1px solid #EAEDEC", borderRadius: "12px", overflow: "hidden" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", padding: "16px 20px" }}>
-                    <span style={{ flex: "1 1 220px", display: "flex", flexDirection: "column" }}>
-                      <span style={{ fontSize: "14px", fontWeight: 600, color: "#101212" }}>Commercial registration</span>
-                      <span style={{ fontSize: "12px", color: "#646968", marginTop: "2px" }}>{crNumber} · Expires 14 Mar 2028</span>
-                    </span>
-                    <span
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "5px",
-                        background: "#F4FFF6",
-                        color: "#28603A",
-                        fontSize: "11px",
-                        fontWeight: 600,
-                        padding: "2px 8px",
-                        borderRadius: "999px",
-                      }}
-                    >
-                      <span style={{ width: "5px", height: "5px", borderRadius: "999px", background: "#28603A" }} />
-                      Valid
-                    </span>
-                  </div>
-
-                  <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", padding: "16px 20px", borderTop: "1px solid #F1F4F4" }}>
-                    <span style={{ flex: "1 1 220px", display: "flex", flexDirection: "column" }}>
-                      <span style={{ fontSize: "14px", fontWeight: 600, color: "#101212" }}>VAT registration</span>
-                      <span style={{ fontSize: "12px", color: "#646968", marginTop: "2px" }}>{vatNumber} · No expiry</span>
-                    </span>
-                    <span
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "5px",
-                        background: "#F4FFF6",
-                        color: "#28603A",
-                        fontSize: "11px",
-                        fontWeight: 600,
-                        padding: "2px 8px",
-                        borderRadius: "999px",
-                      }}
-                    >
-                      <span style={{ width: "5px", height: "5px", borderRadius: "999px", background: "#28603A" }} />
-                      Valid
-                    </span>
-                  </div>
-
-                  <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", padding: "16px 20px", borderTop: "1px solid #F1F4F4" }}>
-                    <span style={{ flex: "1 1 220px", display: "flex", flexDirection: "column" }}>
-                      <span style={{ fontSize: "14px", fontWeight: 600, color: "#101212" }}>Authorised signatory ID</span>
-                      <span style={{ fontSize: "12px", color: "#646968", marginTop: "2px" }}>{ownerName} · Expires 2 Feb 2030</span>
-                    </span>
-                    <span
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "5px",
-                        background: "#F4FFF6",
-                        color: "#28603A",
-                        fontSize: "11px",
-                        fontWeight: 600,
-                        padding: "2px 8px",
-                        borderRadius: "999px",
-                      }}
-                    >
-                      <span style={{ width: "5px", height: "5px", borderRadius: "999px", background: "#28603A" }} />
-                      Valid
-                    </span>
-                  </div>
+                  <LegalDocumentsPanel />
                 </div>
               )}
 
               {/* Subtab 3: Payout account — managed on the Payments page */}
               {settingsTab === "payout" && (
-                <div style={{ background: "#FFFFFF", border: "1px solid #EAEDEC", borderRadius: "12px", padding: "20px", display: "flex", flexDirection: "column", gap: "12px" }}>
-                  <span style={{ fontSize: "15px", fontWeight: 600, color: "#101212" }}>Payout account</span>
-                  <span style={{ fontSize: "13px", color: "#4B4F4F", lineHeight: 1.5 }}>
-                    Nooi pays your earnings to your Saudi bank account (IBAN). Add or change it, and see your balance and payouts, on the Payments page.
-                  </span>
-                  <div>
-                    <button type="button" onClick={() => setActiveNav("payments")}
-                      style={{ height: "40px", padding: "0 18px", border: "1px solid #D5DBDA", borderRadius: "8px", background: "#FFFFFF", color: "#004643", fontSize: "14px", fontWeight: 500, cursor: "pointer" }}>
-                      Go to Payments
-                    </button>
-                  </div>
+                <div style={{ background: "#FFFFFF", border: "1px solid #EAEDEC", borderRadius: "12px", padding: "20px" }}>
+                  <PayoutAccountForm />
                 </div>
               )}
 
@@ -3434,7 +3407,7 @@ export default function VendorDashboardView({
                 }}
               >
                 <div>
-                  <span style={{ fontSize: "14px", fontWeight: 600, color: "#101212", display: "block" }}>Vendor Account Session</span>
+                  <span style={{ fontSize: "14px", fontWeight: 600, color: "#101212", display: "block" }}>{tr("Vendor Account Session")}</span>
                   <span style={{ fontSize: "12px", color: "#646968", marginTop: "2px", display: "block" }}>
                     Signed in as {ownerName} ({accountData.workEmail || "Vendor"})
                   </span>
@@ -3468,7 +3441,7 @@ export default function VendorDashboardView({
                     <polyline points="16 17 21 12 16 7" />
                     <line x1="21" y1="12" x2="9" y2="12" />
                   </svg>
-                  <span>Log out of Vendor Dashboard</span>
+                  <span>{tr("Log out of Vendor Dashboard")}</span>
                 </button>
               </div>
             </div>
@@ -3542,7 +3515,7 @@ export default function VendorDashboardView({
                   color: "#101212",
                 }}
               >
-                New listing
+                {tr("New listing")}
               </h2>
 
               {/* Stepper Progress Bar */}
@@ -3552,7 +3525,6 @@ export default function VendorDashboardView({
                   "Add variants",
                   "Images & 3D",
                   "Review & publish",
-                  "Live",
                 ].map((label, idx) => {
                   const isDone = idx < nlStep;
                   const isCurrent = idx === nlStep;
@@ -3585,7 +3557,7 @@ export default function VendorDashboardView({
                           textOverflow: "ellipsis",
                         }}
                       >
-                        {label}
+                        {tr(label)}
                       </span>
                     </div>
                   );
@@ -3617,7 +3589,7 @@ export default function VendorDashboardView({
                       color: "#343837",
                     }}
                   >
-                    Title
+                    {tr("Title")}
                     <input
                       type="text"
                       value={nlTitle}
@@ -3625,7 +3597,7 @@ export default function VendorDashboardView({
                         setNlTitle(e.target.value);
                         setNlErr("");
                       }}
-                      placeholder="e.g. Oak coffee table, round"
+                      placeholder={tr("e.g. Oak coffee table, round")}
                       style={{
                         padding: "10px 14px",
                         border: "1px solid #D5DBDA",
@@ -3649,7 +3621,7 @@ export default function VendorDashboardView({
                         color: "#343837",
                       }}
                     >
-                      Category
+                      {tr("Category")}
                       <select
                         value={nlCat}
                         onChange={(e) => {
@@ -3667,13 +3639,16 @@ export default function VendorDashboardView({
                           cursor: "pointer",
                         }}
                       >
-                        <option value="Choose">Choose</option>
-                        <option value="Sofas">Sofas</option>
-                        <option value="Tables">Tables</option>
-                        <option value="Chairs">Chairs</option>
-                        <option value="Storage">Storage</option>
-                        <option value="Rugs">Rugs</option>
-                        <option value="Décor accents">Décor accents</option>
+                        <option value="Choose">{tr("Choose")}</option>
+                        {/* one list, grouped like the marketplace (lib/listings/extras LISTING_CATEGORIES) */}
+                        {SHOP_GROUPS.map(g => {
+                          const items = LISTING_CATEGORIES.filter(c => c.group === g);
+                          return items.length ? (
+                            <optgroup key={g} label={g}>
+                              {items.map(c => <option key={c.value} value={c.value}>{c.label} · {c.zh}</option>)}
+                            </optgroup>
+                          ) : null;
+                        })}
                       </select>
                     </label>
 
@@ -3687,7 +3662,7 @@ export default function VendorDashboardView({
                         color: "#343837",
                       }}
                     >
-                      Type
+                      {tr("Type")}
                       <select
                         value={nlKind}
                         onChange={(e) => {
@@ -3705,8 +3680,8 @@ export default function VendorDashboardView({
                           cursor: "pointer",
                         }}
                       >
-                        <option value="Made to order">Made to order</option>
-                        <option value="In stock">In stock</option>
+                        <option value="Made to order">{tr("Made to order")}</option>
+                        <option value="In stock">{tr("In stock")}</option>
                       </select>
                     </label>
                   </div>
@@ -3722,7 +3697,17 @@ export default function VendorDashboardView({
                         color: "#343837",
                       }}
                     >
-                      Price (SAR)
+                      <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        Price ({currencyLabel(nlCurrency)})
+                        <select
+                          aria-label="Currency"
+                          value={nlCurrency}
+                          onChange={(e) => { setNlCurrency(currencyOf(e.target.value)); setNlErr(""); }}
+                          style={{ padding: "3px 6px", border: "1px solid #D5DBDA", borderRadius: "6px", fontSize: "12px", background: "#FFFFFF", color: "#101212" }}
+                        >
+                          {CURRENCIES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                        </select>
+                      </span>
                       <input
                         type="text"
                         inputMode="decimal"
@@ -3742,6 +3727,7 @@ export default function VendorDashboardView({
                           outline: "none",
                         }}
                       />
+                      <PricePreview amount={Number(nlPrice)} currency={nlCurrency} fx={vendorFx} commission={commissionRate} />
                     </label>
 
                     <label
@@ -3793,7 +3779,7 @@ export default function VendorDashboardView({
                         ["height", "Height", "e.g. 80"],
                       ] as const).map(([key, label, hint]) => (
                         <label key={key} style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", color: "#646968" }}>
-                          {label}
+                          {tr(label)}
                           <input
                             type="text"
                             inputMode="decimal"
@@ -3806,7 +3792,7 @@ export default function VendorDashboardView({
                       ))}
                     </div>
                     <span style={{ fontSize: "12px", color: "#646968" }}>
-                      Width is side to side, depth is front to back. Shoppers place your piece in their rooms at this exact size.
+                      {tr("Width is side to side, depth is front to back. Shoppers place your piece in their rooms at this exact size.")}
                     </span>
                   </div>
 
@@ -3826,7 +3812,13 @@ export default function VendorDashboardView({
                     value={nlPricing}
                     onChange={(v) => { setNlPricing(v); setNlErr(""); }}
                     priceLabel={nlPrice}
+                    currency={currencyLabel(nlCurrency)}
                     uploadSwatch={(f) => uploadVendorAsset(f, "option_swatch")}
+                  />
+
+                  <ListingShippingFields
+                    value={nlShip}
+                    onChange={(v) => { setNlShip(v); setNlErr(""); }}
                   />
 
                   {/* No-returns warning — shown for Made to order */}
@@ -3845,8 +3837,8 @@ export default function VendorDashboardView({
                     >
                       <span style={{ fontSize: "15px", lineHeight: 1, flexShrink: 0, marginTop: "1px" }}>⚠</span>
                       <div style={{ fontSize: "12px", color: "#7A5200", lineHeight: "1.5" }}>
-                        <strong style={{ fontWeight: 600 }}>No returns on this listing.</strong>{" "}
-                        Made-to-order items are built specifically for each shopper and cannot be returned unless faulty.
+                        <strong style={{ fontWeight: 600 }}>{tr("No returns on this listing.")}</strong>{" "}
+                        {tr("Made-to-order items are built specifically for each shopper and cannot be returned unless faulty.")}
                         {" "}Shoppers will see this notice before and after purchase.
                       </div>
                     </div>
@@ -3882,7 +3874,7 @@ export default function VendorDashboardView({
                         setNlErr("Please enter the width, depth and height in cm (1–2000).");
                         return;
                       }
-                      const extrasErr = extrasProblem(nlExtras) ?? pricingProblem(nlPricing, Number(nlDims.width)) ?? sizeRangesProblem(nlFactory);
+                      const extrasErr = extrasProblem(nlExtras) ?? pricingProblem(nlPricing, Number(nlDims.width)) ?? sizeRangesProblem(nlFactory) ?? factoryDetailsProblem(nlShip);
                       if (extrasErr) {
                         setNlErr(extrasErr);
                         return;
@@ -3903,7 +3895,7 @@ export default function VendorDashboardView({
                       width: "100%",
                     }}
                   >
-                    Continue to variants
+                    {tr("Continue to variants")}
                   </button>
 
                   <button
@@ -3918,7 +3910,7 @@ export default function VendorDashboardView({
                       cursor: "pointer",
                     }}
                   >
-                    Save as draft
+                    {tr("Save as draft")}
                   </button>
                 </div>
               )}
@@ -3927,7 +3919,7 @@ export default function VendorDashboardView({
               {nlStep === 1 && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
                   <div style={{ fontSize: "13px", color: "#4B4F4F", lineHeight: 1.5 }}>
-                    Add a variant for each size, finish or colour a shopper can choose. Keep one if the product has no options.
+                    {tr("Add a variant for each size, finish or colour a shopper can choose. Keep one if the product has no options.")}
                   </div>
 
                   {nlVars.map((v, i) => (
@@ -3959,14 +3951,14 @@ export default function VendorDashboardView({
                               cursor: "pointer",
                             }}
                           >
-                            Remove
+                            {tr("Remove")}
                           </button>
                         )}
                       </div>
 
                       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: "10px" }}>
                         <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "13px", fontWeight: 500, color: "#343837" }}>
-                          Name
+                          {tr("Name")}
                           <input
                             type="text"
                             value={v.name}
@@ -3974,7 +3966,7 @@ export default function VendorDashboardView({
                               const updated = nlVars.map((x) => (x.id === v.id ? { ...x, name: e.target.value } : x));
                               setNlVars(updated);
                             }}
-                            placeholder="e.g. Natural oak"
+                            placeholder={tr("e.g. Natural oak")}
                             style={{
                               padding: "8px 12px",
                               border: "1px solid #D5DBDA",
@@ -4046,7 +4038,7 @@ export default function VendorDashboardView({
                   </button>
 
                   <div style={{ fontSize: "12px", color: "#646968" }}>
-                    SKUs only need to be unique within your store.
+                    {tr("SKUs only need to be unique within your store.")}
                   </div>
 
                   {nlErr && <div style={{ fontSize: "12px", color: "#812F28" }}>{nlErr}</div>}
@@ -4066,7 +4058,7 @@ export default function VendorDashboardView({
                         cursor: "pointer",
                       }}
                     >
-                      Back
+                      {tr("Back")}
                     </button>
                     <button
                       type="button"
@@ -4086,7 +4078,7 @@ export default function VendorDashboardView({
                         cursor: "pointer",
                       }}
                     >
-                      Continue to images
+                      {tr("Continue to images")}
                     </button>
                   </div>
 
@@ -4102,7 +4094,7 @@ export default function VendorDashboardView({
                       cursor: "pointer",
                     }}
                   >
-                    Save as draft
+                    {tr("Save as draft")}
                   </button>
                 </div>
               )}
@@ -4169,10 +4161,10 @@ export default function VendorDashboardView({
                       </div>
                       <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                         <span style={{ fontSize: "13px", fontWeight: 600, color: "#004643" }}>
-                          Important Note: Upload photos from every angle
+                          {tr("Important Note: Upload photos from every angle")}
                         </span>
                         <p style={{ margin: 0, fontSize: "12.5px", color: "#343837", lineHeight: 1.5 }}>
-                          Please upload clear furniture images from every angle — including the <strong>front</strong>, <strong>back</strong>, <strong>left side</strong>, and <strong>right side</strong>. Complete angle coverage gives shoppers full visibility of your craftsmanship and dimensions. Mark which side each photo shows — Nooi uses them to build a 3D model of your piece.
+                          Please upload clear furniture images from every angle — including the <strong>{tr("front")}</strong>, <strong>{tr("back")}</strong>, <strong>{tr("left side")}</strong>{tr(", and")} <strong>{tr("right side")}</strong>. Complete angle coverage gives shoppers full visibility of your craftsmanship and dimensions. Mark which side each photo shows — Nooi uses them to build a 3D model of your piece.
                         </p>
                         <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "2px" }}>
                           {["Front view", "Back view", "Left side", "Right side"].map((angle) => (
@@ -4200,7 +4192,7 @@ export default function VendorDashboardView({
                         Product Images ({nlImages.length}/8)
                       </span>
                       <span style={{ fontSize: "12px", color: "#646968" }}>
-                        First image is the main thumbnail
+                        {tr("First image is the main thumbnail")}
                       </span>
                     </div>
 
@@ -4223,17 +4215,17 @@ export default function VendorDashboardView({
                           {img.isUploading ? (
                             <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "4px", padding: "8px", textAlign: "center" }}>
                               <div style={{ width: "20px", height: "20px", border: "2px solid #D5DBDA", borderTopColor: "#004643", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
-                              <span style={{ fontSize: "10px", color: "#646968" }}>Uploading…</span>
+                              <span style={{ fontSize: "10px", color: "#646968" }}>{tr("Uploading…")}</span>
                             </div>
                           ) : img.error ? (
                             <div style={{ padding: "8px", textAlign: "center", color: "#812F28", fontSize: "10px" }}>
-                              <div>Upload failed</div>
+                              <div>{tr("Upload failed")}</div>
                               <button
                                 type="button"
                                 onClick={() => setNlImages((prev) => prev.filter((x) => x.id !== img.id))}
                                 style={{ marginTop: "4px", fontSize: "10px", textDecoration: "underline", background: "none", border: "none", cursor: "pointer", color: "#812F28" }}
                               >
-                                Remove
+                                {tr("Remove")}
                               </button>
                             </div>
                           ) : (
@@ -4254,7 +4246,7 @@ export default function VendorDashboardView({
                                     borderRadius: "4px",
                                   }}
                                 >
-                                  Main image
+                                  {tr("Main image")}
                                 </span>
                               )}
                               <select
@@ -4276,7 +4268,7 @@ export default function VendorDashboardView({
                                   cursor: "pointer",
                                 }}
                               >
-                                <option value="">Side: not set</option>
+                                <option value="">{tr("Side: not set")}</option>
                                 {PHOTO_SIDES.map((side) => (
                                   <option key={side.value} value={side.value}>{side.label}</option>
                                 ))}
@@ -4334,7 +4326,7 @@ export default function VendorDashboardView({
                             <circle cx="9" cy="9" r="2" />
                             <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
                           </svg>
-                          <span style={{ fontSize: "11px", fontWeight: 600 }}>+ Add photos</span>
+                          <span style={{ fontSize: "11px", fontWeight: 600 }}>{tr("+ Add photos")}</span>
                         </button>
                       )}
                     </div>
@@ -4352,11 +4344,11 @@ export default function VendorDashboardView({
                         3D model (.glb) — optional
                       </span>
                       <span style={{ fontSize: "11px", fontWeight: 600, color: "#004643", background: "#F3FEFD", border: "1px solid #87DDD7", padding: "2px 8px", borderRadius: "999px" }}>
-                        Interactive 3D
+                        {tr("Interactive 3D")}
                       </span>
                     </div>
                     <div style={{ fontSize: "12px", color: "#646968", lineHeight: 1.4 }}>
-                      Have a 3D file? Upload it in <strong>.glb</strong> format. If not, Nooi makes a 3D model from your photos after your listing is approved. Either way, shoppers can turn your piece around in 3D and place it in their rooms.
+                      Have a 3D file? Upload it in <strong>{tr(".glb")}</strong> format. If not, Nooi makes a 3D model from your photos after your listing is approved. Either way, shoppers can turn your piece around in 3D and place it in their rooms.
                     </div>
 
                     {nlModel ? (
@@ -4405,7 +4397,7 @@ export default function VendorDashboardView({
                               padding: "4px 8px",
                             }}
                           >
-                            Remove
+                            {tr("Remove")}
                           </button>
                         )}
                       </div>
@@ -4434,7 +4426,7 @@ export default function VendorDashboardView({
                           <path d="M12 13v9" />
                         </svg>
                         <span style={{ fontSize: "13px", fontWeight: 500 }}>
-                          Click to select a <strong>.glb</strong> 3D model file
+                          Click to select a <strong>{tr(".glb")}</strong> 3D model file
                         </span>
                       </button>
                     )}
@@ -4461,7 +4453,7 @@ export default function VendorDashboardView({
                         cursor: "pointer",
                       }}
                     >
-                      Back
+                      {tr("Back")}
                     </button>
                     <button
                       type="button"
@@ -4490,7 +4482,7 @@ export default function VendorDashboardView({
                         cursor: "pointer",
                       }}
                     >
-                      Review
+                      {tr("Review")}
                     </button>
                   </div>
 
@@ -4506,7 +4498,7 @@ export default function VendorDashboardView({
                       cursor: "pointer",
                     }}
                   >
-                    Save as draft
+                    {tr("Save as draft")}
                   </button>
                 </div>
               )}
@@ -4525,62 +4517,67 @@ export default function VendorDashboardView({
                       fontSize: "13px",
                     }}
                   >
-                    <span style={{ color: "#646968" }}>Title</span>
+                    <span style={{ color: "#646968" }}>{tr("Title")}</span>
                     <span style={{ color: "#101212", fontWeight: 500 }}>{nlTitle}</span>
 
-                    <span style={{ color: "#646968" }}>Category</span>
+                    <span style={{ color: "#646968" }}>{tr("Category")}</span>
                     <span style={{ color: "#101212" }}>{nlCat}</span>
 
-                    <span style={{ color: "#646968" }}>Type</span>
+                    <span style={{ color: "#646968" }}>{tr("Type")}</span>
                     <span style={{ color: "#101212" }}>{nlKind}</span>
 
-                    <span style={{ color: "#646968" }}>Price</span>
-                    <span style={{ color: "#101212", fontWeight: 600 }}>SAR {nlPrice}</span>
+                    <span style={{ color: "#646968" }}>{tr("Price")}</span>
+                    <span style={{ color: "#101212", fontWeight: 600 }}>{formatVendorMoney(Number(nlPrice), nlCurrency)}</span>
 
                     <span style={{ color: "#646968" }}>
                       {nlKind === "In stock" ? "Units in stock" : "Lead time"}
                     </span>
                     <span style={{ color: "#101212" }}>{nlStock}</span>
 
-                    <span style={{ color: "#646968" }}>Variants</span>
+                    <span style={{ color: "#646968" }}>{tr("Variants")}</span>
                     <span style={{ color: "#101212" }}>
                       {nlVars.map((v) => v.name || "Standard").join(", ")}
                     </span>
 
-                    <span style={{ color: "#646968" }}>Images</span>
+                    <span style={{ color: "#646968" }}>{tr("Images")}</span>
                     <span style={{ color: "#101212" }}>
                       {nlImages.filter((x) => x.url).length} images uploaded
                     </span>
 
-                    <span style={{ color: "#646968" }}>Size</span>
+                    <span style={{ color: "#646968" }}>{tr("Size")}</span>
                     <span style={{ color: "#101212" }}>
                       {nlDims.width} × {nlDims.depth} × {nlDims.height} cm (W × D × H)
                     </span>
 
-                    <span style={{ color: "#646968" }}>Made in</span>
+                    <span style={{ color: "#646968" }}>{tr("Made in")}</span>
                     <span style={{ color: "#101212" }}>
                       {nlExtras.origin === "saudi" ? "Saudi Arabia" : countryName(nlExtras.origin_country) || "Imported"}
                       {" · ships to "}
                       {nlExtras.ships_to.map((c) => countryName(c)).join(", ")}
                     </span>
 
-                    <span style={{ color: "#646968" }}>Pricing</span>
+                    <span style={{ color: "#646968" }}>{tr("Pricing")}</span>
                     <span style={{ color: "#101212" }}>
                       {nlPricing.price_unit === "metre"
-                        ? `SAR ${nlPrice} per metre · made ${nlPricing.min_width_cm || "?"}–${nlPricing.max_width_cm || "?"} cm wide`
-                        : `SAR ${nlPrice} per piece`}
+                        ? `${formatVendorMoney(Number(nlPrice), nlCurrency)} per metre · made ${nlPricing.min_width_cm || "?"}–${nlPricing.max_width_cm || "?"} cm wide`
+                        : nlPricing.price_unit === "sqm"
+                          ? `${formatVendorMoney(Number(nlPrice), nlCurrency)} per m²${nlPricing.sqm_mode === "dimensions" ? ` · ${nlPricing.min_width_cm || "?"}–${nlPricing.max_width_cm || "?"} × ${nlPricing.min_height_cm || "?"}–${nlPricing.max_height_cm || "?"} cm` : ""}`
+                          : nlPricing.price_unit === "set"
+                            ? `${formatVendorMoney(Number(nlPrice), nlCurrency)} per set (${nlPricing.set_contents || "?"})`
+                            : `${formatVendorMoney(Number(nlPrice), nlCurrency)} per piece`}
+                      {Number(nlShip.min_order_qty) > 1 ? ` · minimum order ${nlShip.min_order_qty}` : ""}
                       {nlPricing.options.filter((g) => g.name.trim()).length
                         ? ` · options: ${nlPricing.options.filter((g) => g.name.trim()).map((g) => g.name).join(", ")}`
                         : ""}
                     </span>
 
-                    <span style={{ color: "#646968" }}>Certificates</span>
+                    <span style={{ color: "#646968" }}>{tr("Certificates")}</span>
                     <span style={{ color: "#101212" }}>
                       {nlExtras.certificates.filter((c) => c.name.trim()).length || "None"}
                       {nlExtras.patents.filter((p) => p.number.trim()).length ? ` · ${nlExtras.patents.filter((p) => p.number.trim()).length} patent(s)` : ""}
                     </span>
 
-                    <span style={{ color: "#646968" }}>3D Model</span>
+                    <span style={{ color: "#646968" }}>{tr("3D Model")}</span>
                     <span style={{ color: "#101212" }}>
                       {nlModel?.url
                         ? `Attached (${nlModel.name})`
@@ -4589,7 +4586,7 @@ export default function VendorDashboardView({
                   </div>
 
                   <div style={{ fontSize: "13px", color: "#28603A", lineHeight: 1.5, background: "#E7FBEB", padding: "10px 14px", borderRadius: "8px", border: "1px solid #B7ECC8" }}>
-                    Nooi reviews new listings within 1 business day. Once approved, your piece goes on sale in the marketplace.
+                    {tr("Nooi reviews new listings within 1 business day. Once approved, your piece goes on sale in the marketplace.")}
                   </div>
 
                   {/* Repeat no-returns notice on confirm step so vendor sees it before publishing */}
@@ -4607,8 +4604,8 @@ export default function VendorDashboardView({
                     >
                       <span style={{ fontSize: "15px", lineHeight: 1, flexShrink: 0, marginTop: "1px" }}>⚠</span>
                       <div style={{ fontSize: "12px", color: "#7A5200", lineHeight: "1.5" }}>
-                        <strong style={{ fontWeight: 600 }}>No returns policy applies.</strong>{" "}
-                        This listing will be marked as non-returnable. Shoppers will see this before and after purchase.
+                        <strong style={{ fontWeight: 600 }}>{tr("No returns policy applies.")}</strong>{" "}
+                        {tr("This listing will be marked as non-returnable. Shoppers will see this before and after purchase.")}
                       </div>
                     </div>
                   )}
@@ -4628,7 +4625,7 @@ export default function VendorDashboardView({
                         cursor: "pointer",
                       }}
                     >
-                      Back
+                      {tr("Back")}
                     </button>
                     <button
                       type="button"
@@ -4663,7 +4660,7 @@ export default function VendorDashboardView({
                       cursor: "pointer",
                     }}
                   >
-                    Save as draft
+                    {tr("Save as draft")}
                   </button>
                 </div>
               )}
@@ -4680,7 +4677,8 @@ export default function VendorDashboardView({
         const idx = flow.indexOf(o.status);
         const next = flow[idx + 1] as OrderStatus | undefined;
         const hasNext = !!NEXT_LABEL[o.status];
-        const needsTrack = next === "shipped";
+        const needsTrack = next === "shipped" && !handsOver;
+        const needsHandover = next === "shipped" && handsOver;
         const isRts = o.status === "rts";
         // Any time before delivery the vendor can ask Nooi to cancel their part.
         const canCancel = o.status !== "delivered";
@@ -4689,7 +4687,7 @@ export default function VendorDashboardView({
         const deltas = o.lines.filter(l => l.now).map(l => ({ n: l.n, paid: sar(l.p), now: sar(l.now!), diff: "+" + sar(l.now! - l.p) }));
         const hasDelta = deltas.length > 0;
         const ladder = flow.map((k, j) => {
-          const labels: Record<string, string> = { paid: "Paid", materials: "Materials", production: "In production", qc: "Quality check", ready: "Ready to ship", processing: "Processing", shipped: "Shipped", delivered: "Delivered" };
+          const labels: Record<string, string> = { paid: "Paid", materials: "Materials", production: "In production", qc: "Quality check", ready: handsOver ? "Ready for handover" : "Ready to ship", processing: "Processing", shipped: handsOver ? "Handed over to Nooi" : "Shipped", delivered: "Delivered" };
           return { l: labels[k] || k, done: j <= idx, cur: j === idx, c: j <= idx ? "#004643" : "#D5DBDA", tc: j <= idx ? "#101212" : "#8E9493", line: j < flow.length - 1 };
         });
         const total = o.lines.reduce((s, l) => s + l.p * l.q, 0);
@@ -4710,40 +4708,40 @@ export default function VendorDashboardView({
                   <span style={{ fontSize: "12px", color: "#646968" }}>Placed {o.placed} · {o.cust}, {o.city}</span>
                   <h2 style={{ fontSize: "22px", fontWeight: 600, margin: 0 }}>{o.id}</h2>
                   <span style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", gap: "5px", background: badge.bg, color: badge.fg, fontSize: "11px", fontWeight: 600, padding: "2px 8px", borderRadius: "999px" }}>
-                    <span style={{ width: "5px", height: "5px", borderRadius: "999px", background: badge.dot }} />{badge.label}
+                    <span style={{ width: "5px", height: "5px", borderRadius: "999px", background: badge.dot }} />{tr(badge.label)}
                   </span>
                 </div>
 
                 {/* Address auto-change notice */}
                 {OX_addrAuto && (
                   <div style={{ background: "#F0FFFE", border: "1px solid #83F2EB", borderRadius: "8px", padding: "12px", fontSize: "13px", color: "#004743" }}>
-                    <strong>Shopper changed the delivery address</strong> before processing, so it updated automatically.<br />
+                    <strong>{tr("Shopper changed the delivery address")}</strong> {tr("before processing, so it updated automatically.")}<br />
                     <span style={{ textDecoration: "line-through", color: "#646968" }}>{o.addr!.from}</span> → {o.addr!.to}
                   </div>
                 )}
                 {OX_addrAdmin && (
                   <div style={{ background: "#FFFBF2", border: "1px solid #F7DFAD", borderRadius: "8px", padding: "12px", fontSize: "13px", color: "#563D00" }}>
-                    <strong>Shopper asked to change the address</strong> to {o.addr!.to}. The order is already in production, so Nooi admin handles this. Keep shipping to {o.addr!.from} until they confirm.
+                    <strong>{tr("Shopper asked to change the address")}</strong> to {o.addr!.to}. The order is already in production, so Nooi admin handles this. Keep shipping to {o.addr!.from} until they confirm.
                   </div>
                 )}
 
                 {/* Price delta notice */}
                 {hasDelta && (
                   <div style={{ background: "#FFFBF2", border: "1px solid #F7DFAD", borderRadius: "8px", padding: "12px", display: "flex", flexDirection: "column", gap: "6px", fontSize: "13px", color: "#563D00" }}>
-                    <strong>Price changed after this order</strong>
+                    <strong>{tr("Price changed after this order")}</strong>
                     {deltas.map((x, i) => <span key={i}>{x.n}: shopper paid {x.paid} · listing now {x.now} ({x.diff})</span>)}
-                    <span style={{ color: "#646968" }}>The order keeps the checkout price. Your payout uses the paid amount.</span>
+                    <span style={{ color: "#646968" }}>{tr("The order keeps the checkout price. Your payout uses the paid amount.")}</span>
                   </div>
                 )}
 
                 {/* RTS banner */}
                 {isRts ? (
                   <div style={{ background: "#FFFAF9", border: "1px solid #FFC9C0", borderRadius: "8px", padding: "14px", display: "flex", flexDirection: "column", gap: "10px" }}>
-                    <div style={{ fontSize: "14px", fontWeight: 600, color: "#812F28" }}>Carrier returned this parcel to you</div>
+                    <div style={{ fontSize: "14px", fontWeight: 600, color: "#812F28" }}>{tr("Carrier returned this parcel to you")}</div>
                     <div style={{ fontSize: "13px", color: "#611A15" }}>SMSA made 3 delivery attempts (19–21 Sep) and the shopper couldn&apos;t be reached. This isn&apos;t a customer return — no refund has started.</div>
                     <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                      <button type="button" onClick={() => { setOrders(prev => prev.map(x => x.id === o.id ? { ...x, status: isFactory ? "ready" : "processing" } : x)); showToast(o.id + " moved back to " + (isFactory ? "Ready to ship" : "Processing") + ". Add the new tracking number when it leaves."); setOpenOrderId(null); }} style={{ background: "#004643", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "8px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>Reship to confirmed address</button>
-                      <button type="button" onClick={() => setCancelMode(true)} style={{ background: "#FFFFFF", border: "1px solid #D5DBDA", borderRadius: "8px", padding: "8px 14px", fontSize: "13px", fontWeight: 600, color: "#343837", cursor: "pointer" }}>Request cancellation</button>
+                      <button type="button" onClick={() => { setOrders(prev => prev.map(x => x.id === o.id ? { ...x, status: isFactory ? "ready" : "processing" } : x)); showToast(o.id + " moved back to " + (isFactory ? "Ready to ship" : "Processing") + ". Add the new tracking number when it leaves."); setOpenOrderId(null); }} style={{ background: "#004643", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "8px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>{tr("Reship to confirmed address")}</button>
+                      <button type="button" onClick={() => setCancelMode(true)} style={{ background: "#FFFFFF", border: "1px solid #D5DBDA", borderRadius: "8px", padding: "8px 14px", fontSize: "13px", fontWeight: 600, color: "#343837", cursor: "pointer" }}>{tr("Request cancellation")}</button>
                     </div>
                   </div>
                 ) : (
@@ -4755,7 +4753,7 @@ export default function VendorDashboardView({
                           <span style={{ width: "12px", height: "12px", borderRadius: "999px", background: r.c, flexShrink: 0, marginTop: "4px" }} />
                           {r.line && <span style={{ flex: 1, width: "2px", background: r.c }} />}
                         </div>
-                        <span style={{ fontSize: "13px", color: r.tc, paddingBottom: r.line ? "6px" : 0 }}>{r.l}</span>
+                        <span style={{ fontSize: "13px", color: r.tc, paddingBottom: r.line ? "6px" : 0 }}>{tr(r.l)}</span>
                       </div>
                     ))}
                   </div>
@@ -4763,32 +4761,39 @@ export default function VendorDashboardView({
 
                 {/* Items */}
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                  <div style={{ fontSize: "13px", fontWeight: 600 }}>Items</div>
+                  <div style={{ fontSize: "13px", fontWeight: 600 }}>{tr("Items")}</div>
                   {o.lines.map((l, i) => (
                     <div key={i} style={{ display: "flex", gap: "12px", alignItems: "flex-start", padding: "10px 0", borderTop: "1px solid #F1F4F4" }}>
                       <span style={{ flex: 1, display: "flex", flexDirection: "column" }}>
                         <span style={{ fontSize: "14px" }}>{l.n} × {l.q}</span>
                         <span style={{ fontSize: "12px", color: "#646968" }}>{l.d}</span>
                       </span>
-                      <span style={{ fontSize: "13px", fontWeight: 500 }}>{sar(l.p * l.q)}</span>
+                      <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
+                        <span style={{ fontSize: "13px", fontWeight: 500 }}>{sar(l.p * l.q)}</span>
+                        {l.vc && l.vc !== "SAR" && l.vp != null && (
+                          <span title={tr("What you are paid for this line, at the rate fixed when the order was placed")} style={{ fontSize: "11.5px", color: "#28603A" }}>
+                            {formatVendorMoney(l.vp * l.q, l.vc)}
+                          </span>
+                        )}
+                      </span>
                     </div>
                   ))}
                   <div style={{ display: "flex", justifyContent: "space-between", paddingTop: "10px", borderTop: "1px solid #EAEDEC", fontWeight: 600 }}>
-                    <span>Total</span><span>{sar(total)}</span>
+                    <span>{tr("Total")}</span><span>{sar(total)}</span>
                   </div>
                 </div>
 
                 {/* The client's drawings and details for the factory (components/factory) */}
                 {o.rawOrderId && /^[0-9a-f-]{36}$/i.test(o.rawOrderId) && (
-                  <OrderFactoryPanel key={o.rawOrderId} orderId={o.rawOrderId} title="Drawings & details for the factory" defaultOpen />
+                  <OrderFactoryPanel key={o.rawOrderId} orderId={o.rawOrderId} title={tr("Drawings & details for the factory")} defaultOpen />
                 )}
 
                 {/* Existing tracking display */}
                 {o.tracking && (
                   <div style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "13px", color: "#343837", background: "#F1F4F4", borderRadius: "8px", padding: "12px 14px" }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
-                      <span><strong>Carrier:</strong> {o.carrierCode || "Standard"}</span>
-                      <span><strong>Tracking:</strong> {o.tracking}</span>
+                      <span><strong>{tr("Carrier:")}</strong> {o.carrierCode || "Standard"}</span>
+                      <span><strong>{tr("Tracking:")}</strong> {o.tracking}</span>
                     </div>
                     {o.trackingUrl && (
                       <a
@@ -4803,16 +4808,31 @@ export default function VendorDashboardView({
                   </div>
                 )}
 
+                {/* Factory: ready date, production photos, handover to Nooi */}
+                {isFactory && o.shipmentId && o.status !== "delivered" && !isRts && (
+                  <FactoryProgressPanel
+                    key={o.shipmentId}
+                    shipmentId={o.shipmentId}
+                    ready={o.status === "ready"}
+                    onHandedOver={() => {
+                      locallyModifiedOrderIds.current.add(o.id);
+                      setOrders(prev => prev.map(x => x.id === o.id ? { ...x, status: "shipped", overdue: false } : x));
+                      showToast(`${o.id} handed over to Nooi. The customer has been told.`);
+                      syncVendorListingsAndOrders();
+                    }}
+                  />
+                )}
+
                 {/* Actions: next status */}
-                {hasNext && !isRts && (
+                {hasNext && !isRts && !needsHandover && (
                   <div style={{ display: "flex", flexDirection: "column", gap: "12px", borderTop: "1px solid #EAEDEC", paddingTop: "16px" }}>
                     {needsTrack && (
                       <div style={{ display: "flex", flexDirection: "column", gap: "10px", background: "#F8FAF9", border: "1px solid #EAEDEC", borderRadius: "10px", padding: "14px" }}>
                         <div style={{ fontSize: "13px", fontWeight: 600, color: "#101212" }}>
-                          Dispatch & Carrier Tracking
+                          {tr("Dispatch & Carrier Tracking")}
                         </div>
                         <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12.5px", fontWeight: 500, color: "#343837" }}>
-                          Select carrier
+                          {tr("Select carrier")}
                           <select
                             value={selectedCarrier}
                             onChange={e => setSelectedCarrier(e.target.value)}
@@ -4824,7 +4844,7 @@ export default function VendorDashboardView({
                           </select>
                         </label>
                         <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12.5px", fontWeight: 500, color: "#343837" }}>
-                          Carrier tracking number
+                          {tr("Carrier tracking number")}
                           <input
                             value={trackingInput}
                             onChange={e => { setTrackingInput(e.target.value); setTrackingErr(""); }}
@@ -4844,25 +4864,25 @@ export default function VendorDashboardView({
                       onClick={() => advanceOrder(o)}
                       style={{ background: "#004643", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "11px", fontSize: "14px", fontWeight: 600, cursor: isDispatching ? "not-allowed" : "pointer", opacity: isDispatching ? 0.7 : 1 }}
                     >
-                      {isDispatching ? "Dispatching..." : NEXT_LABEL[o.status]}
+                      {isDispatching ? tr("Dispatching…") : tr(NEXT_LABEL[o.status] ?? "")}
                     </button>
                     {/* QC fail */}
                     {o.status === "qc" && (
-                      <button type="button" onClick={() => { setOrders(prev => prev.map(x => x.id === o.id ? { ...x, status: "production" } : x)); showToast("Returned to In production. Shopper told the revised date: 6 Oct."); }} style={{ background: "#FFFFFF", color: "#812F28", border: "1px solid #FFC9C0", borderRadius: "8px", padding: "10px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>Quality check failed — back to production</button>
+                      <button type="button" onClick={() => { setOrders(prev => prev.map(x => x.id === o.id ? { ...x, status: "production" } : x)); showToast("Returned to In production. Shopper told the revised date: 6 Oct."); }} style={{ background: "#FFFFFF", color: "#812F28", border: "1px solid #FFC9C0", borderRadius: "8px", padding: "10px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>{tr("Quality check failed — back to production")}</button>
                     )}
                   </div>
                 )}
 
                 {/* Shipped waiting note */}
-                {o.status === "shipped" && (
-                  <div style={{ fontSize: "13px", color: "#646968" }}>Waiting for the carrier to confirm delivery. If they send no update, the shopper sees the last known status with its time.</div>
+                {o.status === "shipped" && !handsOver && (
+                  <div style={{ fontSize: "13px", color: "#646968" }}>{tr("Waiting for the carrier to confirm delivery. If they send no update, the shopper sees the last known status with its time.")}</div>
                 )}
 
                 {/* Cancellation */}
                 {canCancel && (
                   cancelMode ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: "8px", background: "#FBFCFC", border: "1px solid #EAEDEC", borderRadius: "8px", padding: "14px" }}>
-                      <div style={{ fontSize: "13px", fontWeight: 600 }}>Request cancellation</div>
+                      <div style={{ fontSize: "13px", fontWeight: 600 }}>{tr("Request cancellation")}</div>
                       <div style={{ fontSize: "12px", color: "#646968" }}>Only Nooi admin can cancel an order. Tell them why you can&apos;t fulfil it.</div>
                       <textarea rows={3} value={cancelReason} onChange={e => { setCancelReason(e.target.value); setCancelErr(""); }} style={{ padding: "10px", border: "1px solid #D5DBDA", borderRadius: "8px", fontSize: "13px", resize: "vertical", fontFamily: "inherit" }} />
                       {cancelErr && <div style={{ fontSize: "12px", color: "#812F28" }}>{cancelErr}</div>}
@@ -4873,8 +4893,8 @@ export default function VendorDashboardView({
                           if (!res.success) { setCancelErr(typeof res.error === "string" ? res.error : "Could not send the request."); return; }
                           setCancelMode(false); setCancelReason("");
                           showToast("Request sent to Nooi admin. Keep the order on hold until they decide.");
-                        }} style={{ background: "#A0483E", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "8px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>Send request</button>
-                        <button type="button" onClick={() => { setCancelMode(false); setCancelErr(""); }} style={{ background: "none", border: "1px solid #D5DBDA", borderRadius: "8px", padding: "8px 14px", fontSize: "13px", cursor: "pointer" }}>Keep order</button>
+                        }} style={{ background: "#A0483E", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "8px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>{tr("Send request")}</button>
+                        <button type="button" onClick={() => { setCancelMode(false); setCancelErr(""); }} style={{ background: "none", border: "1px solid #D5DBDA", borderRadius: "8px", padding: "8px 14px", fontSize: "13px", cursor: "pointer" }}>{tr("Keep order")}</button>
                       </div>
                     </div>
                   ) : (
@@ -4937,7 +4957,7 @@ export default function VendorDashboardView({
                       <circle cx="9" cy="9" r="2" />
                       <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
                     </svg>
-                    <span style={{ fontSize: "12px", color: "#8E9493" }}>No images uploaded</span>
+                    <span style={{ fontSize: "12px", color: "#8E9493" }}>{tr("No images uploaded")}</span>
                   </div>
                 )}
                 {/* Title + status */}
@@ -4945,19 +4965,21 @@ export default function VendorDashboardView({
                   <span style={{ fontSize: "12px", color: "#646968" }}>{sku} · {prod.cat}</span>
                   <h2 style={{ fontSize: "22px", fontWeight: 600, margin: 0, color: "#101212" }}>{prod.title}</h2>
                   <span style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", gap: "5px", background: badge.bg, color: badge.color, fontSize: "11px", fontWeight: 600, padding: "2px 8px", borderRadius: "999px" }}>
-                    <span style={{ width: "5px", height: "5px", borderRadius: "999px", background: badge.dot }} />{badge.label}
+                    <span style={{ width: "5px", height: "5px", borderRadius: "999px", background: badge.dot }} />{tr(badge.label)}
                   </span>
                 </div>
                 {/* Key details */}
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
                   {[
-                    { label: "Price", value: prod.price ? `SAR ${prod.price}` : "—" },
+                    { label: "Price", value: prod.price ? formatVendorMoney(Number(prod.price), prod.currency) : "—" },
+                    ...(commissionRate !== null && prod.price ? [{ label: `You receive (after ${commissionRate}%)`, value: formatVendorMoney(netOfCommission(Number(prod.price), commissionRate), prod.currency) }] : []),
+                    ...((prod.moq ?? 1) > 1 ? [{ label: "Minimum order", value: `${prod.moq} pieces` }] : []),
                     { label: "Type", value: prod.kind },
                     { label: prod.kind === "In stock" ? "Stock" : "Lead time", value: prod.stock ? (prod.kind === "In stock" ? `${prod.stock} units` : `${prod.stock} weeks`) : "—" },
                     { label: "Category", value: prod.cat },
                   ].map(({ label, value }) => (
                     <div key={label} style={{ background: "#FBFCFC", border: "1px solid #EAEDEC", borderRadius: "8px", padding: "12px 14px" }}>
-                      <div style={{ fontSize: "11px", color: "#8E9493", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "4px" }}>{label}</div>
+                      <div style={{ fontSize: "11px", color: "#8E9493", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "4px" }}>{tr(label)}</div>
                       <div style={{ fontSize: "14px", fontWeight: 600, color: "#101212" }}>{value}</div>
                     </div>
                   ))}
@@ -4980,10 +5002,16 @@ export default function VendorDashboardView({
                 {/* Description */}
                 {prod.description && (
                   <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                    <div style={{ fontSize: "13px", fontWeight: 600, color: "#101212" }}>Description</div>
+                    <div style={{ fontSize: "13px", fontWeight: 600, color: "#101212" }}>{tr("Description")}</div>
                     <p style={{ margin: 0, fontSize: "13px", color: "#4B4F4F", lineHeight: 1.6 }}>{prod.description}</p>
                   </div>
                 )}
+                {/* Price: a live product's new price applies to new orders at once */}
+                {prod.status === "live" && (
+                  <PriceChangeField productId={prod.id} price={Number(prod.price)} currency={currencyLabel(prod.currency)}
+                    onChanged={(next) => setProducts(prev => prev.map(x => x.id === prod.id ? { ...x, price: String(next), updatedAt: new Date() } : x))} />
+                )}
+
                 {/* Product drawings for factories (DWG / DXF / PDF, private) */}
                 <ListingDrawingsSection productId={prod.id} />
                 {/* Actions */}
@@ -4992,7 +5020,7 @@ export default function VendorDashboardView({
                     {prod.status === "deactivated" ? "Relist on marketplace" : "Unlist from marketplace"}
                   </button>
                   <button type="button" onClick={() => { setOpenProductId(null); handleDeleteProduct(prod.id, prod.title); }} style={{ background: "none", border: "none", color: "#A0483E", fontSize: "13px", fontWeight: 600, cursor: "pointer", padding: "6px 0", alignSelf: "center" }}>
-                    Delete listing
+                    {tr("Delete listing")}
                   </button>
                 </div>
               </div>
@@ -5008,7 +5036,7 @@ export default function VendorDashboardView({
           <div style={{ position: "fixed", inset: 0, zIndex: 40, background: "rgba(16,18,18,0.4)", display: "flex", alignItems: "center", justifyContent: "center", padding: "16px" }}>
             <div style={{ width: "560px", maxWidth: "100%", maxHeight: "90vh", overflow: "auto", background: "#FFFFFF", borderRadius: "12px", boxShadow: "0 16px 48px rgba(0,0,0,0.14), 0 4px 12px rgba(0,0,0,0.08)", padding: "24px", display: "flex", flexDirection: "column", gap: "16px" }}>
               <div>
-                <h2 style={{ fontSize: "20px", fontWeight: 600, margin: 0 }}>Packing list for the floor</h2>
+                <h2 style={{ fontSize: "20px", fontWeight: 600, margin: 0 }}>{tr("Packing list for the floor")}</h2>
                 <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#646968" }}>{selOrders.map(x => x.id).join(", ")} · grouped by material and colour</p>
               </div>
 
@@ -5029,7 +5057,7 @@ export default function VendorDashboardView({
               {/* Custom dims */}
               {custom.length > 0 && (
                 <div style={{ border: "1px solid #EAEDEC", borderRadius: "8px", overflow: "hidden" }}>
-                  <div style={{ background: "#FBFCFC", padding: "8px 12px", fontSize: "12px", fontWeight: 600, color: "#343837" }}>Custom dimensions · one line each</div>
+                  <div style={{ background: "#FBFCFC", padding: "8px 12px", fontSize: "12px", fontWeight: 600, color: "#343837" }}>{tr("Custom dimensions · one line each")}</div>
                   {custom.map((c, i) => (
                     <div key={i} style={{ padding: "10px 12px", borderTop: "1px solid #F1F4F4", fontSize: "13px" }}>
                       {c.q}× {c.n} · {c.m}, {c.c} · <strong>{c.dims}</strong> <span style={{ color: "#646968" }}>({c.ord})</span>
@@ -5041,21 +5069,21 @@ export default function VendorDashboardView({
               {/* Flagged missing material */}
               {flagged.length > 0 && (
                 <div style={{ border: "1px solid #F7DFAD", background: "#FFFBF2", borderRadius: "8px", padding: "10px 12px", display: "flex", flexDirection: "column", gap: "4px", fontSize: "13px", color: "#563D00" }}>
-                  <strong>Missing material data — flagged in the export, not left blank</strong>
+                  <strong>{tr("Missing material data — flagged in the export, not left blank")}</strong>
                   {flagged.map((x, i) => <span key={i}>{x.q}× {x.n} ({x.ord}) · add material and colour on the listing</span>)}
                 </div>
               )}
 
               {/* Exported confirmation */}
               {packingExported && (
-                <div style={{ fontSize: "13px", color: "#124525", background: "#F4FFF6", borderRadius: "8px", padding: "10px 12px" }}>Exported packing-list.csv</div>
+                <div style={{ fontSize: "13px", color: "#124525", background: "#F4FFF6", borderRadius: "8px", padding: "10px 12px" }}>{tr("Exported packing-list.csv")}</div>
               )}
 
               {/* Actions */}
               <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", flexWrap: "wrap" }}>
-                <button type="button" onClick={() => setShowPackingModal(false)} style={{ background: "#FFFFFF", border: "1px solid #D5DBDA", borderRadius: "8px", padding: "9px 14px", fontSize: "13px", cursor: "pointer" }}>Close</button>
-                <button type="button" onClick={() => { window.print(); }} style={{ background: "#FFFFFF", border: "1px solid #D5DBDA", borderRadius: "8px", padding: "9px 14px", fontSize: "13px", fontWeight: 600, color: "#004643", cursor: "pointer" }}>Print PDF</button>
-                <button type="button" onClick={() => { setPackingExported(true); showToast("Packing list exported · packing-list.csv"); }} style={{ background: "#004643", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "9px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>Download CSV</button>
+                <button type="button" onClick={() => setShowPackingModal(false)} style={{ background: "#FFFFFF", border: "1px solid #D5DBDA", borderRadius: "8px", padding: "9px 14px", fontSize: "13px", cursor: "pointer" }}>{tr("Close")}</button>
+                <button type="button" onClick={() => { window.print(); }} style={{ background: "#FFFFFF", border: "1px solid #D5DBDA", borderRadius: "8px", padding: "9px 14px", fontSize: "13px", fontWeight: 600, color: "#004643", cursor: "pointer" }}>{tr("Print PDF")}</button>
+                <button type="button" onClick={() => { setPackingExported(true); showToast("Packing list exported · packing-list.csv"); }} style={{ background: "#004643", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "9px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>{tr("Download CSV")}</button>
               </div>
             </div>
           </div>
@@ -5086,5 +5114,27 @@ export default function VendorDashboardView({
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * Under the price on the new-listing form: what shoppers pay in SAR at Nooi's
+ * fixed rate, and what the vendor receives after commission.
+ */
+function PricePreview({ amount, currency, fx, commission }: {
+  amount: number; currency: Currency; fx: VendorSettings["fx"] | null; commission: number | null;
+}) {
+  if (!(amount > 0)) return null;
+  const factor = fx?.factors[currency] ?? (currency === "SAR" ? 1 : null);
+  const style = { fontSize: "11.5px", fontWeight: 400, color: "#646968", lineHeight: 1.5 } as const;
+  return (
+    <span style={style}>
+      {currency !== "SAR" && factor
+        ? <>Shoppers pay about {formatVendorMoney(toSar(amount, factor), "SAR")} (Nooi&apos;s rate {factor} SAR per {currencyLabel(currency)}, incl. {fx?.buffer_percent ?? 0}% buffer). </>
+        : null}
+      {commission !== null
+        ? <>You receive <strong style={{ color: "#28603A" }}>{formatVendorMoney(netOfCommission(amount, commission), currency)}</strong> per piece after Nooi&apos;s {commission}% commission{currency !== "SAR" ? ", whatever the exchange rate does" : ""}.</>
+        : null}
+    </span>
   );
 }

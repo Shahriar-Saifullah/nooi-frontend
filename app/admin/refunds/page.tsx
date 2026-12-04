@@ -393,6 +393,13 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
 
       <div className="mt-6 grid gap-5 lg:grid-cols-[1fr_320px]">
         <div className="space-y-5">
+          {r.vendor_response && (
+            <section className="rounded-2xl border border-[#BFE5C9] bg-[#F4FFF6] p-5">
+              <h2 className="text-[13px] font-medium text-[#124525]">What the vendor said</h2>
+              <p className="mt-2 whitespace-pre-line text-[12.5px] leading-relaxed text-[#124525]">{r.vendor_response.note}</p>
+              <p className="mt-1 text-[11px] text-[#437E54]">{new Date(r.vendor_response.at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</p>
+            </section>
+          )}
           <section className="rounded-2xl border border-[#D5DBDA] bg-white p-5">
             <h2 className="text-[13px] font-medium text-[#101212]">What the customer said</h2>
             <p className="mt-2 text-[12.5px] leading-relaxed text-[#4B4F4F]">{r.reason}</p>

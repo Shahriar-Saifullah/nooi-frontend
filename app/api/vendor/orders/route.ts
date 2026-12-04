@@ -57,6 +57,8 @@ export async function GET(req: Request) {
         item_status,
         production_stage,
         config_label,
+        vendor_currency,
+        vendor_unit_price,
         orders (
           id,
           order_number,
@@ -232,6 +234,9 @@ export async function GET(req: Request) {
         n: cfgLabel ? `${pTitle} — ${cfgLabel}` : pTitle,
         q: it.quantity,
         p: Number(it.unit_price),
+        // what the factory is owed per piece in its own currency, locked at order time
+        vc: (it as { vendor_currency?: string | null }).vendor_currency || "SAR",
+        vp: (it as { vendor_unit_price?: number | null }).vendor_unit_price ?? null,
         d: entry.due,
         m: pMaterial,
         c: pColor,

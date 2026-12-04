@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { resolveVendorUser } from "@/app/api/vendor/_utils/auth";
+import { countryCode, docTypes } from "@/lib/vendor/country";
 
 export async function POST(req: Request) {
   try {
@@ -16,12 +17,9 @@ export async function POST(req: Request) {
       authorisedSignatoryId,
     } = body;
 
-    if (!commercialRegistrationNumber || !vatNumber) {
+    if (!commercialRegistrationNumber) {
       return NextResponse.json(
-        {
-          success: false,
-          error: "Commercial registration number and VAT number are required.",
-        },
+        { success: false, error: "The registration number is required." },
         { status: 400 }
       );
     }
@@ -51,14 +49,24 @@ export async function POST(req: Request) {
       );
     }
 
+    // The vendor's country (saved in step 2) decides which documents these are
+    // (lib/vendor/country): Saudi CR + VAT + signatory; China business licence +
+    // legal representative ID + export registration; elsewhere registration + tax + signatory.
+    const { data: vp } = await adminClient.from("vendor_profiles").select("country").eq("id", userId).maybeSingle();
+    const cc = countryCode(vp?.country);
+    const types = docTypes(cc);
+    if (cc === "SA" && !vatNumber) {
+      return NextResponse.json({ success: false, error: "Commercial registration number and VAT number are required." }, { status: 400 });
+    }
+
     // Build legal_documents JSONB array with expected structure: [{ kind, label, path, uploaded_at }]
     const legalDocumentsArray: Array<{ kind: string; label: string; path: string; uploaded_at: string }> = [];
 
     const tradeDoc = commercialRegistrationCertificate || body.tradeLicence;
     if (tradeDoc?.path) {
       legalDocumentsArray.push({
-        kind: "trade_licence",
-        label: "Trade licence",
+        kind: types[0].kind,
+        label: types[0].label,
         path: tradeDoc.path,
         uploaded_at: tradeDoc.uploaded_at || new Date().toISOString(),
       });
@@ -67,8 +75,8 @@ export async function POST(req: Request) {
     const vatDoc = vatRegistrationCertificate || body.vatCertificate;
     if (vatDoc?.path) {
       legalDocumentsArray.push({
-        kind: "vat_certificate",
-        label: "VAT certificate",
+        kind: types[1].kind,
+        label: types[1].label,
         path: vatDoc.path,
         uploaded_at: vatDoc.uploaded_at || new Date().toISOString(),
       });
@@ -77,8 +85,8 @@ export async function POST(req: Request) {
     const bankDoc = bankLetter || authorisedSignatoryId;
     if (bankDoc?.path) {
       legalDocumentsArray.push({
-        kind: "bank_letter",
-        label: "Bank letter",
+        kind: types[2].kind,
+        label: types[2].label,
         path: bankDoc.path,
         uploaded_at: bankDoc.uploaded_at || new Date().toISOString(),
       });
@@ -86,7 +94,7 @@ export async function POST(req: Request) {
 
     const updatePayload: Record<string, any> = {
       cr_number: commercialRegistrationNumber.trim(),
-      vat_number: vatNumber.trim(),
+      vat_number: String(vatNumber || (cc === "CN" ? commercialRegistrationNumber : "")).trim() || null,
       legal_documents: legalDocumentsArray,
       updated_at: new Date().toISOString(),
     };
@@ -152,7 +160,7 @@ export async function POST(req: Request) {
       message: "Legal documents submitted successfully.",
       data: {
         commercialRegistrationNumber: commercialRegistrationNumber.trim(),
-        vatNumber: vatNumber.trim(),
+        vatNumber: String(vatNumber || "").trim(),
         taxId: updatePayload.tax_id || null,
         registeredAddress: updatePayload.address || null,
         legalDocuments: legalDocumentsArray,

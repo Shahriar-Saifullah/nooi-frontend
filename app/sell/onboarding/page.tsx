@@ -14,6 +14,8 @@ import {
   saveVendorPayoutAccount,
 } from "@/lib/api/vendor";
 import { createClient } from "@/utils/supabase/client";
+import { VENDOR_COUNTRY_OPTIONS, countryCode, docTypes } from "@/lib/vendor/country";
+import PayoutAccountForm from "@/components/vendor/settings/PayoutAccountForm";
 
 function VendorOnboardingInner() {
   const router = useRouter();
@@ -181,13 +183,24 @@ function VendorOnboardingInner() {
     handleStepChange(3);
   };
 
+  // Legal documents depend on the vendor's country (lib/vendor/country):
+  // Saudi CR + VAT; China's unified social credit code (also its tax number);
+  // elsewhere a registration number and an optional tax number.
+  const vendorCc = countryCode(storeProfile.country);
+  const isSaudiVendor = vendorCc === "SA";
+  const regDocTypes = docTypes(vendorCc);
+  const regLabel = vendorCc === "SA" ? "Commercial registration number (CR)" : vendorCc === "CN" ? "Unified social credit code (统一社会信用代码)" : "Business registration number";
+  const regHint = vendorCc === "SA" ? "10 digits" : vendorCc === "CN" ? "18 characters, as on the business licence" : "As on your registration certificate";
+  const regValid = vendorCc === "SA" ? /^\d{10}$/.test(legalDocs.commercialRegistrationNumber.trim())
+    : vendorCc === "CN" ? /^[0-9A-HJ-NPQRTUWXY]{18}$/.test(legalDocs.commercialRegistrationNumber.trim())
+    : legalDocs.commercialRegistrationNumber.trim().length > 2;
   const handleStep3Submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
     if (duplicateCrError) return;
     if (hasFailedUpload) return;
-    if (!legalDocs.commercialRegistrationNumber.trim()) { setErrorMessage("Please enter your commercial registration number."); return; }
-    if (!legalDocs.vatNumber.trim()) { setErrorMessage("Please enter your VAT number."); return; }
+    if (!regValid) { setErrorMessage(`Please enter your ${regLabel.toLowerCase()} (${regHint}).`); return; }
+    if (isSaudiVendor && !legalDocs.vatNumber.trim()) { setErrorMessage("Please enter your VAT number."); return; }
     setSubmitting(true);
 
     // Ensure session is active if credentials exist
@@ -204,6 +217,8 @@ function VendorOnboardingInner() {
 
     const res = await saveVendorLegalDocs({
       ...legalDocs,
+      // China: the unified social credit code is also the tax number
+      vatNumber: vendorCc === "CN" ? legalDocs.commercialRegistrationNumber.trim() : legalDocs.vatNumber,
       workEmail: accountData.workEmail,
       businessName: accountData.businessName || storeProfile.storeName || "Vendor Business",
     });
@@ -277,7 +292,7 @@ function VendorOnboardingInner() {
     router.push("/sell/submitted");
   };
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, docKey: keyof typeof legalDocs) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, docKey: keyof typeof legalDocs, documentType?: string) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadingDoc(docKey);
@@ -295,7 +310,7 @@ function VendorOnboardingInner() {
       }
     } catch {}
 
-    const res = await uploadVendorDocument(file, docKey, accountData.workEmail);
+    const res = await uploadVendorDocument(file, documentType ?? docKey, accountData.workEmail);
     setUploadingDoc(null);
     if (res.success) {
       const data = res.data as any;
@@ -325,8 +340,8 @@ function VendorOnboardingInner() {
 
   const hasFailedUpload = Object.values(failedUploads).some((val) => !!val);
   const isStep3Valid =
-    legalDocs.commercialRegistrationNumber.trim().length > 0 &&
-    legalDocs.vatNumber.trim().length > 0 &&
+    regValid &&
+    (!isSaudiVendor || legalDocs.vatNumber.trim().length > 0) &&
     !duplicateCrError &&
     !hasFailedUpload;
 
@@ -437,7 +452,10 @@ function VendorOnboardingInner() {
                   </label>
                   <label className="flex flex-col gap-1 text-[13px] font-medium text-[#343837]">
                     Country
-                    <input type="text" placeholder="Saudi Arabia" value={storeProfile.country || ""} onChange={(e) => setStoreProfile({ country: e.target.value })} style={{ borderColor: "#646968" }} className="w-full px-4 py-[12px] border rounded-lg text-[14px] text-[#101212] placeholder:text-[#646968] focus:outline-none focus:border-[#004643]" />
+                    {/* decides the legal documents and payout form you get (lib/vendor/country) */}
+                    <select value={VENDOR_COUNTRY_OPTIONS.find(c => c.code === countryCode(storeProfile.country))?.name ?? storeProfile.country ?? "Saudi Arabia"} onChange={(e) => setStoreProfile({ country: e.target.value })} style={{ borderColor: "#646968" }} className="w-full px-4 py-[12px] border rounded-lg text-[14px] text-[#101212] bg-white focus:outline-none focus:border-[#004643]">
+                      {VENDOR_COUNTRY_OPTIONS.map(c => <option key={c.code} value={c.name}>{c.name}</option>)}
+                    </select>
                   </label>
                 </div>
                 <label className="flex flex-col gap-1 text-[13px] font-medium text-[#343837]">
@@ -475,13 +493,13 @@ function VendorOnboardingInner() {
                 {/* Commercial registration number */}
                 <div>
                   <label className="flex flex-col gap-1 text-[13px] font-medium text-[#343837]">
-                    Commercial registration number (CR)
+                    {regLabel}
                     <input
                       type="text"
-                      placeholder="10 digits"
-                      maxLength={10}
+                      placeholder={regHint}
+                      maxLength={isSaudiVendor ? 10 : vendorCc === "CN" ? 18 : 40}
                       value={legalDocs.commercialRegistrationNumber}
-                      onChange={(e) => handleCrChange(e.target.value)}
+                      onChange={(e) => isSaudiVendor ? handleCrChange(e.target.value) : setLegalDocs({ commercialRegistrationNumber: e.target.value.replace(/[\s-]/g, "").toUpperCase() })}
                       style={{ borderColor: duplicateCrError ? "#FCA5A5" : "#646968" }}
                       className="w-full px-4 py-[12px] border rounded-lg text-[14px] text-[#101212] placeholder:text-[#8E9493] focus:outline-none focus:border-[#004643]"
                     />
@@ -519,19 +537,21 @@ function VendorOnboardingInner() {
                   )}
                 </div>
 
-                {/* VAT number */}
+                {/* VAT number: Saudi vendors; elsewhere an optional tax number; China uses the credit code */}
+                {vendorCc !== "CN" && (
                 <label className="flex flex-col gap-1 text-[13px] font-medium text-[#343837]">
-                  VAT number
+                  {isSaudiVendor ? "VAT number" : "Tax number (optional)"}
                   <input
                     type="text"
                     placeholder="15 digits"
                     maxLength={15}
                     value={legalDocs.vatNumber}
-                    onChange={(e) => setLegalDocs({ vatNumber: e.target.value.replace(/\D/g, "") })}
+                    onChange={(e) => setLegalDocs({ vatNumber: isSaudiVendor ? e.target.value.replace(/\D/g, "") : e.target.value.trim() })}
                     style={{ borderColor: "#646968" }}
                     className="w-full px-4 py-[12px] border rounded-lg text-[14px] text-[#101212] placeholder:text-[#8E9493] focus:outline-none focus:border-[#004643]"
                   />
                 </label>
+                )}
 
                 {/* Tax ID */}
                 <label className="flex flex-col gap-1 text-[13px] font-medium text-[#343837]">
@@ -562,10 +582,14 @@ function VendorOnboardingInner() {
                 {/* Document uploads list */}
                 <div className="flex flex-col gap-2">
                   {[
-                    { key: "commercialRegistrationCertificate" as const, label: "Trade licence", hint: "Commercial registration or trade licence (PDF or JPG, max 10 MB)", file: legalDocs.commercialRegistrationCertificate },
-                    { key: "vatRegistrationCertificate" as const, label: "VAT certificate", hint: "VAT registration certificate (PDF or JPG, max 10 MB)", file: legalDocs.vatRegistrationCertificate },
-                    { key: "bankLetter" as const, label: "Bank letter", hint: "Bank account letter or authorised signatory ID (PDF or JPG, max 10 MB)", file: legalDocs.bankLetter || legalDocs.authorisedSignatoryId },
-                  ].map((doc) => {
+                    { key: "commercialRegistrationCertificate" as const, file: legalDocs.commercialRegistrationCertificate },
+                    { key: "vatRegistrationCertificate" as const, file: legalDocs.vatRegistrationCertificate },
+                    { key: "bankLetter" as const, file: legalDocs.bankLetter || legalDocs.authorisedSignatoryId },
+                  ].map((slot, i) => {
+                    // the three upload slots carry this country's three documents
+                    const t = regDocTypes[i];
+                    return { ...slot, kind: t.kind, label: `${t.label}${t.zh ? ` (${t.zh})` : ""}`, hint: `${t.required ? "" : "Optional. "}PDF or JPG, max 10 MB` };
+                  }).map((doc) => {
                     const isFailed = !!failedUploads[doc.key];
 
                     if (isFailed) {
@@ -585,7 +609,7 @@ function VendorOnboardingInner() {
                             <input
                               type="file"
                               accept=".pdf,.jpg,.jpeg,.png"
-                              onChange={(e) => handleFileUpload(e, doc.key)}
+                              onChange={(e) => handleFileUpload(e, doc.key, doc.kind)}
                               className="hidden"
                             />
                           </label>
@@ -618,7 +642,7 @@ function VendorOnboardingInner() {
                             <input
                               type="file"
                               accept=".pdf,.jpg,.jpeg,.png"
-                              onChange={(e) => handleFileUpload(e, doc.key)}
+                              onChange={(e) => handleFileUpload(e, doc.key, doc.kind)}
                               className="hidden"
                             />
                           </label>
@@ -628,7 +652,7 @@ function VendorOnboardingInner() {
                             <input
                               type="file"
                               accept=".pdf,.jpg,.jpeg,.png"
-                              onChange={(e) => handleFileUpload(e, doc.key)}
+                              onChange={(e) => handleFileUpload(e, doc.key, doc.kind)}
                               className="hidden"
                             />
                           </label>
@@ -684,9 +708,14 @@ function VendorOnboardingInner() {
               <div className="flex flex-col gap-6">
                 <div>
                   <h1 className="text-[26px] font-semibold text-[#101212] mb-1.5 leading-tight">How you get paid</h1>
-                  <p className="text-[14px] text-[#4B4F4F] m-0">Customers pay Nooi. Nooi pays your share of each delivered order to your Saudi bank account.</p>
+                  <p className="text-[14px] text-[#4B4F4F] m-0">Customers pay Nooi. Nooi pays your share of each delivered order to your {isSaudiVendor ? "Saudi bank account" : "bank account by international transfer"}.</p>
                 </div>
 
+                {!isSaudiVendor ? (
+                  <div className="border border-gray-300 rounded-lg p-5 bg-white">
+                    <PayoutAccountForm />
+                  </div>
+                ) : (
                 <div className="border border-gray-300 rounded-lg p-5 flex flex-col gap-4 bg-white">
                   <div className="flex items-center justify-between">
                     <span className="text-[14px] font-semibold text-[#101212]">Bank account (IBAN)</span>
@@ -724,6 +753,7 @@ function VendorOnboardingInner() {
                     </div>
                   )}
                 </div>
+                )}
 
                 <div className="bg-[#F8FAF9] border border-[#EAEDEC] rounded-lg px-4 py-3 text-[13px] text-[#4B4F4F] leading-relaxed">
                   You can skip this and add it later from Payments. Payouts start once Nooi has verified the account.
@@ -767,7 +797,7 @@ function VendorOnboardingInner() {
                     <div className="flex flex-col gap-0.5">
                       <span className="text-[14px] font-semibold text-[#101212]">Legal & Registration</span>
                       <span className="text-[13px] text-[#646968]">
-                        CR {legalDocs.commercialRegistrationNumber || "-"} · VAT {legalDocs.vatNumber || "-"}
+                        {isSaudiVendor ? `CR ${legalDocs.commercialRegistrationNumber || "-"} · VAT ${legalDocs.vatNumber || "-"}` : `Reg. ${legalDocs.commercialRegistrationNumber || "-"}${legalDocs.vatNumber && vendorCc !== "CN" ? ` · Tax ${legalDocs.vatNumber}` : ""}`}
                         {legalDocs.taxId ? ` · Tax ID ${legalDocs.taxId}` : ""}
                         {legalDocs.registeredAddress ? ` · ${legalDocs.registeredAddress}` : ""} · {[legalDocs.commercialRegistrationCertificate, legalDocs.vatRegistrationCertificate, (legalDocs.bankLetter || legalDocs.authorisedSignatoryId)].filter(Boolean).length} documents attached
                       </span>

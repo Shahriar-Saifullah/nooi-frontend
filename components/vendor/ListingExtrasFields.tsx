@@ -13,6 +13,7 @@ import {
 } from "@/lib/listings/extras";
 import { COUNTRIES, SHIP_TO_CHOICES } from "@/lib/listings/countries";
 
+import { tr } from "@/lib/i18n/vendor";
 const label: React.CSSProperties = { display: "flex", flexDirection: "column", gap: 4, fontSize: 13, fontWeight: 500, color: "#343837" };
 const input: React.CSSProperties = {
   padding: "9px 12px", border: "1px solid #D5DBDA", borderRadius: 8, fontSize: 13.5,
@@ -80,8 +81,8 @@ export default function ListingExtrasFields({
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {/* Categories */}
       <div style={label}>
-        Also show under
-        <span style={hint}>Pick every category shoppers might look in. The main category is always included.</span>
+        {tr("Also show under")}
+        <span style={hint}>{tr("Pick every category shoppers might look in. The main category is always included.")}</span>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
           {SHOP_GROUPS.map(g => {
             const locked = g === mainGroup;
@@ -98,7 +99,7 @@ export default function ListingExtrasFields({
       {/* Origin */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12 }}>
         <label style={label}>
-          Made in
+          {tr("Made in")}
           <select
             value={value.origin}
             onChange={e => set(e.target.value === "saudi"
@@ -112,9 +113,9 @@ export default function ListingExtrasFields({
         </label>
         {value.origin === "international" && (
           <label style={label}>
-            Country of origin
+            {tr("Country of origin")}
             <select value={value.origin_country} onChange={e => set({ origin_country: e.target.value })} style={{ ...input, cursor: "pointer" }}>
-              <option value="">Choose</option>
+              <option value="">{tr("Choose")}</option>
               {Object.entries(COUNTRIES).filter(([c]) => c !== "SA").map(([c, n]) => (
                 <option key={c} value={c}>{n.en}</option>
               ))}
@@ -125,7 +126,7 @@ export default function ListingExtrasFields({
 
       {/* Ships to */}
       <div style={label}>
-        Ships to
+        {tr("Ships to")}
         <span style={hint}>Shoppers in other countries can&apos;t check out with this listing.</span>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
           {SHIP_TO_CHOICES.map(c => {
@@ -141,30 +142,30 @@ export default function ListingExtrasFields({
 
       {/* Certificates */}
       <div style={label}>
-        Certificates
-        <span style={hint}>SASO, ISO, FSC, fire rating, origin certificate… Attach the PDF or a photo.</span>
+        {tr("Certificates")}
+        <span style={hint}>{tr("SASO, ISO, FSC, fire rating, origin certificate… Attach the PDF or a photo.")}</span>
         <div style={{ display: "grid", gap: 8, marginTop: 4 }}>
           {value.certificates.map((c, i) => (
             <div key={i} style={card}>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
-                <input style={input} placeholder="Name, e.g. SASO conformity" value={c.name} onChange={e => setCert(i, { name: e.target.value })} />
+                <input style={input} placeholder={tr("Name, e.g. SASO conformity")} value={c.name} onChange={e => setCert(i, { name: e.target.value })} />
                 <input style={input} placeholder="Issued by (optional)" value={c.issuer ?? ""} onChange={e => setCert(i, { issuer: e.target.value })} />
                 <input style={input} placeholder="Certificate no. (optional)" value={c.number ?? ""} onChange={e => setCert(i, { number: e.target.value })} />
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 12.5, color: "#4B4F4F", fontWeight: 400 }}>
-                <span>Expires</span>
+                <span>{tr("Expires")}</span>
                 <input type="date" style={{ ...input, padding: "6px 10px" }} value={c.expires ?? ""} onChange={e => setCert(i, { expires: e.target.value })} />
                 {c.uploading ? (
-                  <span>Uploading…</span>
+                  <span>{tr("Uploading…")}</span>
                 ) : c.url ? (
-                  <a href={c.url} target="_blank" rel="noreferrer" style={{ color: "#004643" }}>View file</a>
+                  <a href={c.url} target="_blank" rel="noreferrer" style={{ color: "#004643" }}>{tr("View file")}</a>
                 ) : null}
                 <label style={{ ...linkBtn, display: "inline-block" }}>
                   {c.url ? "Replace file" : "Attach file"}
                   <input type="file" accept="application/pdf,image/jpeg,image/png" hidden onChange={e => attach(i, e.target.files?.[0])} />
                 </label>
                 <span style={{ flex: 1 }} />
-                <button type="button" style={removeBtn} onClick={() => set({ certificates: value.certificates.filter((_, j) => j !== i) })}>Remove</button>
+                <button type="button" style={removeBtn} onClick={() => set({ certificates: value.certificates.filter((_, j) => j !== i) })}>{tr("Remove")}</button>
               </div>
             </div>
           ))}
@@ -182,13 +183,13 @@ export default function ListingExtrasFields({
         <div style={{ display: "grid", gap: 8, marginTop: 4 }}>
           {value.patents.map((p, i) => (
             <div key={i} style={{ ...card, gridTemplateColumns: "minmax(0,1fr) minmax(0,1.4fr) 110px auto", alignItems: "center" }}>
-              <input style={input} placeholder="Patent / design no." value={p.number} onChange={e => setPatent(i, { number: e.target.value })} />
+              <input style={input} placeholder={tr("Patent / design no.")} value={p.number} onChange={e => setPatent(i, { number: e.target.value })} />
               <input style={input} placeholder="What it covers (optional)" value={p.title ?? ""} onChange={e => setPatent(i, { title: e.target.value })} />
               <select style={{ ...input, cursor: "pointer" }} value={p.country ?? ""} onChange={e => setPatent(i, { country: e.target.value })}>
-                <option value="">Country</option>
+                <option value="">{tr("Country")}</option>
                 {Object.entries(COUNTRIES).map(([code, n]) => <option key={code} value={code}>{n.en}</option>)}
               </select>
-              <button type="button" style={removeBtn} onClick={() => set({ patents: value.patents.filter((_, j) => j !== i) })}>Remove</button>
+              <button type="button" style={removeBtn} onClick={() => set({ patents: value.patents.filter((_, j) => j !== i) })}>{tr("Remove")}</button>
             </div>
           ))}
           {value.patents.length < MAX_PATENTS && (
