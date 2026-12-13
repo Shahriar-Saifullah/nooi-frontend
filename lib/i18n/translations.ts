@@ -22,8 +22,8 @@ export const homeTranslations = {
       en: "New: Drag & drop workflow builder",
       ar: "جديد: منشئ سير عمل بالسحب والإفلات",
     },
-    headlineLine1: { en: "Design, Plan, Furniture get", ar: "صمّم وخطّط واحصل على الأثاث" },
-    headlineLine2: { en: "All in One Platform.", ar: "كل ذلك في منصة واحدة." },
+    headlineLine1: { en: "Design, plan and furnish —", ar: "صمّم وخطّط وأثّث —" },
+    headlineLine2: { en: "all in one platform.", ar: "كل ذلك في منصة واحدة." },
     subtext: {
       en: "NOOI makes stunning 2D/3D visuals, accurate floor plans, and seamless logistics simple for architects, designers, and developers.",
       ar: "تجعل NOOI إنشاء تصوّرات ثنائية وثلاثية الأبعاد مذهلة، ومخططات أرضية دقيقة، وخدمات لوجستية سلسة أمرًا بسيطًا للمهندسين المعماريين والمصممين والمطورين.",
@@ -349,6 +349,7 @@ export const homePlannerTranslations = {
     headline:     { en: "Reimagine your living space.",   ar: "أعد تخيّل مساحة معيشتك." },
     subtext:      { en: "Create professional-grade floor plans in minutes. From conceptual sketches to detailed 3D walkthroughs, bring your vision to life with our intuitive planner.", ar: "أنشئ مخططات أرضية بمستوى احترافي خلال دقائق. من الرسومات المفاهيمية إلى الجولات التفصيلية ثلاثية الأبعاد، حوّل رؤيتك إلى واقع باستخدام مخططنا البديهي." },
     startDesign:  { en: "Start Design",                  ar: "ابدأ التصميم" },
+    promptPlaceholder: { en: "Name your space, e.g. My apartment, or start with a floor plan", ar: "سمِّ مساحتك، مثل: شقتي، أو ابدأ بمخطط أرضي" },
   },
 
   tools: {

@@ -23,7 +23,7 @@ import {
 
 import AdminShell from "@/components/admin/AdminShell";
 import {
-  getVendorDirectory,
+  getVendorDirectory, setTestVendor,
   type DirectoryVendor, type DirectoryCounts, type DirectoryTab,
 } from "@/lib/api/admin";
 
@@ -63,6 +63,20 @@ function DirectoryInner() {
   const [tab, setTab] = useState<DirectoryTab>("all");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<DirectoryVendor | null>(null);
+  const [testBusy, setTestBusy] = useState(false);
+  const [testMsg, setTestMsg] = useState<string | null>(null);
+  const toggleTest = async (v: DirectoryVendor) => {
+    setTestBusy(true); setTestMsg(null);
+    const r = await setTestVendor(v.id, !v.is_test);
+    setTestBusy(false);
+    if (!r.success) { setTestMsg(typeof r.error === "string" ? r.error : "Could not change it."); return; }
+    const next = { ...v, is_test: r.data.is_test };
+    setSelected(next);
+    setVendors(prev => prev.map(x => x.id === v.id ? next : x));
+    setTestMsg(r.data.is_test
+      ? `Marked as a test vendor: ${r.data.listings_changed} listing(s) taken off the shop.`
+      : `No longer a test vendor: ${r.data.listings_changed} listing(s) back on sale.`);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -336,7 +350,17 @@ function DirectoryInner() {
               </Row>
             </dl>
 
-            <div className="px-5 py-4">
+            <div className="space-y-2 px-5 py-4">
+              <button
+                type="button"
+                disabled={testBusy}
+                onClick={() => void toggleTest(selected)}
+                className={`flex w-full items-center justify-center gap-1.5 rounded-full border py-2 text-[12.5px] font-medium disabled:opacity-60 ${selected.is_test ? "border-[#004643] bg-[#004643] text-white" : "border-[#D5DBDA] bg-white text-[#812F28] hover:bg-[#FFFAF9]"}`}
+              >
+                {testBusy && <Loader2 size={12} className="animate-spin" />}
+                {selected.is_test ? "Test vendor — put listings back on sale" : "Mark as test vendor (hide from shoppers)"}
+              </button>
+              {testMsg && <p className="text-[11.5px] text-[#646968]">{testMsg}</p>}
               <a
                 href={`/admin/applications?id=${selected.id}`}
                 className="flex items-center justify-center gap-1.5 rounded-full border border-[#D5DBDA] bg-white py-2 text-[12.5px] font-medium text-[#004643] hover:bg-[#F1F4F4]"

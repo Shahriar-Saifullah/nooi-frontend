@@ -98,7 +98,10 @@ function Queue({ onOpen }: { onOpen: (id: string) => void }) {
                 {img && <img src={img} alt="" className="h-full w-full object-cover" />}
               </span>
               <span className="min-w-0">
-                <span className="block truncate text-[13px] font-medium text-[#101212]">{l.title}</span>
+                <span className="block truncate text-[13px] font-medium text-[#101212]">
+                  {l.size_flag && <span title={l.size_flag} className="me-1.5 rounded bg-[#FFF1F2] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#9F1239]">Size?</span>}
+                  {l.title}
+                </span>
                 <span className="block truncate text-[11px] text-[#8E9493]">{l.category} · {String(l.specs_json?.kind ?? "")}</span>
               </span>
               <span className="hidden truncate text-[12px] text-[#4B4F4F] lg:block">{l.retailers?.name ?? "—"}</span>
@@ -167,6 +170,12 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
 
       {done && <div className="mt-4 flex items-center gap-2 rounded-xl border border-[#28603A]/25 bg-[#F4FBF5] p-3 text-[12.5px] text-[#28603A]"><Check size={14} /> {done}</div>}
       {error && <div className="mt-4 flex items-center gap-2 rounded-xl border border-[#812F28]/25 bg-[#FFFAF9] p-3 text-[12.5px] text-[#812F28]"><AlertCircle size={14} /> {error}</div>}
+      {l.size_flag && (
+        <div className="mt-4 flex items-start gap-2 rounded-xl border border-[#9F1239]/20 bg-[#FFF1F2] p-3 text-[12.5px] text-[#9F1239]">
+          <AlertCircle size={14} className="mt-0.5 shrink-0" />
+          <span><b>Check the size before approving.</b> {l.size_flag} The planner places the piece at this size.</span>
+        </div>
+      )}
       {l.review_note && status !== "approved" && (
         <div className="mt-4 rounded-xl bg-[#FFFBF2] p-3 text-[12.5px] text-[#4B4F4F]"><b>Note to vendor:</b> {l.review_note}</div>
       )}

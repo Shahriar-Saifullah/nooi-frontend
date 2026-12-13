@@ -269,6 +269,9 @@ interface ThreeSceneV2Props {
   /** double-click on a lamp: switch it on or off */
   onFurnitureToggleLight?: (id: string) => void;
   selectedFurnitureId?: string | null;
+  /** bump to bring the camera to the selected piece ("Focus" button); the
+   *  camera no longer jumps on its own when something is selected or dropped */
+  focusNonce?: number;
   walkthroughActive?: boolean;
   walkthroughPaused?: boolean;
   onWalkthroughProgress?: (progress: number, info?: WalkthroughProgressInfo) => void;
@@ -2487,12 +2490,14 @@ function CameraRig({
   register,
   selectedFurnitureId,
   furniture,
+  focusNonce = 0,
 }: {
   world: World;
   suspended: boolean;   // true during walkthrough playback or inside/walk mode
   register: (setView: (v: CameraViewPreset) => void) => void;
   selectedFurnitureId?: string | null;
   furniture?: PlacedFurniture[];
+  focusNonce?: number;
 }) {
   const { camera, size, controls } = useThree() as any;
   const heights = useHeights();
@@ -2562,15 +2567,14 @@ function CameraRig({
   // expose to parent ("inside" is handled by WalkControls, not the rig)
   useEffect(() => { register((v) => { if (v !== "inside") goTo(v, false); }); });
 
-  // Smoothly focus camera when selected furniture changes
-  const prevSelId = useRef<string | null>(null);
+  // Focus the camera on the selected piece only when asked ("Focus" button).
+  // It used to jump on every selection, so dropping an item lost the room
+  // from view (client brief bug #18).
+  const lastFocus = useRef(focusNonce);
   useEffect(() => {
-    if (!selectedFurnitureId) {
-      prevSelId.current = null;
-      return;
-    }
-    if (selectedFurnitureId === prevSelId.current) return;
-    prevSelId.current = selectedFurnitureId;
+    if (focusNonce === lastFocus.current) return;
+    lastFocus.current = focusNonce;
+    if (!selectedFurnitureId) return;
     const item = furniture?.find(f => f.id === selectedFurnitureId);
     if (item && controls) {
       const tgt = new THREE.Vector3(
@@ -2580,7 +2584,9 @@ function CameraRig({
       );
       focusOnPoint(tgt, 3.2);
     }
-  }, [selectedFurnitureId, furniture, controls]);
+    // only the button press triggers it
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusNonce]);
 
   const keys = useRef<Record<string, boolean>>({});
   const velocity = useRef(new THREE.Vector3());
@@ -3583,6 +3589,7 @@ const ThreeSceneV2 = forwardRef<ThreeSceneHandle, ThreeSceneV2Props>(function Th
   onFurnitureRotate,
   onFurnitureToggleLight,
   selectedFurnitureId = null,
+  focusNonce = 0,
   walkthroughActive = false,
   walkthroughPaused = false,
   onWalkthroughProgress,
@@ -3789,6 +3796,7 @@ const ThreeSceneV2 = forwardRef<ThreeSceneHandle, ThreeSceneV2Props>(function Th
         register={(fn) => { cameraViewFn.current = fn; }}
         selectedFurnitureId={selectedFurnitureId}
         furniture={furniture}
+        focusNonce={focusNonce}
       />
       <WalkControls
         world={world}

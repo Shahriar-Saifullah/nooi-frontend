@@ -379,7 +379,10 @@ export default function SignupPage() {
                 <Button
                   type="button"
                   variant="text"
-                  onClick={() => router.push("/authpage/signin")}
+                  onClick={() => {
+                    const next = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("next") : null;
+                    router.push(next ? `/authpage/signin?next=${encodeURIComponent(next)}` : "/authpage/signin");
+                  }}
                 >
                   Sign in
                 </Button>

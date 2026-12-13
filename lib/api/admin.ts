@@ -243,7 +243,14 @@ export interface ReturnDetail {
 
 export type DirectoryTab = "all" | "attention" | "approved" | "suspended";
 
+/** Hide (or show again) every listing of a test vendor (client brief bug #14). */
+export async function setTestVendor(vendorId: string, isTest: boolean): Promise<ApiResponse<{ is_test: boolean; listings_changed: number }>> {
+  return requestApi({ path: `/admin/vendors/${encodeURIComponent(vendorId)}/test`, method: "POST", body: { is_test: isTest } });
+}
+
 export interface DirectoryVendor {
+  /** test vendors' listings are kept off sale */
+  is_test?: boolean;
   id: string;
   business_name: string;
   store_name: string | null;
@@ -818,6 +825,8 @@ export interface ListingRow {
   specs_json: Record<string, unknown> | null;
   retailers: { id: string; name: string; vendor_id: string | null } | null;
   product_variants: { id: string; sku: string; images: string[] | null; stock_quantity: number; price: number }[];
+  /** why the size looks wrong (over 6 m / under 1 cm, or the 3D model disagrees) */
+  size_flag?: string | null;
 }
 export async function listListings(tab: string, search?: string): Promise<ApiResponse<{ listings: ListingRow[]; counts: Record<string, number> }>> {
   const q = new URLSearchParams({ tab });

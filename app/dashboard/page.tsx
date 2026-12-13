@@ -24,6 +24,17 @@ export default function DashboardPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(true);
   const [isCreateModalOpen, setCreateModalOpen] = useState(false);
+  // /dashboard?new=1&name=… (Home Planner "Start Design", Design Studio "Open Studio")
+  const [newProjectName, setNewProjectName] = useState("");
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get("new") !== "1") return;
+    // reading the URL once on mount (not available during server render)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNewProjectName((q.get("name") ?? "").slice(0, 80));
+    setCreateModalOpen(true);
+    window.history.replaceState(null, "", "/dashboard");
+  }, []);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const [showFreePlanBanner, setShowFreePlanBanner] = useState(true);
@@ -781,7 +792,7 @@ export default function DashboardPage() {
       </AnimatePresence>
       </main>
 
-      <CreateProjectModal isOpen={isCreateModalOpen} onClose={() => setCreateModalOpen(false)} />
+      <CreateProjectModal key={newProjectName} initialName={newProjectName} isOpen={isCreateModalOpen} onClose={() => setCreateModalOpen(false)} />
 
       {/* Toast */}
       <AnimatePresence>

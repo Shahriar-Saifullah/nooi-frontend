@@ -16,8 +16,8 @@
  * when the shopper opens the tab.
  */
 
-import React, { Suspense, useRef } from "react";
-import { Canvas, useFrame } from "@react-three/fiber";
+import React, { Suspense, useEffect, useRef, useState } from "react";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls, useGLTF, Stage, Html } from "@react-three/drei";
 import * as THREE from "three";
 
@@ -30,7 +30,7 @@ interface Props {
   autoRotate?: boolean;
 }
 
-function Model({ modelPath, size }: { modelPath: string; size?: Props["size"] }) {
+function Model({ modelPath, size, onRadius }: { modelPath: string; size?: Props["size"]; onRadius: (r: number) => void }) {
   const { scene } = useGLTF(modelPath);
   const ref = useRef<THREE.Group>(null);
 
@@ -38,7 +38,7 @@ function Model({ modelPath, size }: { modelPath: string; size?: Props["size"] })
   // some in centimetres, some arbitrary. The canvas normalises by measuring the
   // bounding box and scaling to the catalog `size`; do the same here so a lamp
   // and a sectional both frame sensibly.
-  const cloned = React.useMemo(() => {
+  const { object, radius } = React.useMemo(() => {
     const copy = scene.clone(true);
 
     const box = new THREE.Box3().setFromObject(copy);
@@ -48,14 +48,10 @@ function Model({ modelPath, size }: { modelPath: string; size?: Props["size"] })
 
     if (size) {
       const target = Math.max(size.w, size.d, size.h) / 100; // cm → m
-      if (current > 0) {
-        const k = target / current;
-        copy.scale.setScalar(k);
-      }
+      if (current > 0) copy.scale.setScalar(target / current);
     } else if (current > 0 && (current > 3 || current < 0.3)) {
       // Normalise unscaled custom GLBs to ~1m so camera frames them nicely
-      const k = 1.0 / current;
-      copy.scale.setScalar(k);
+      copy.scale.setScalar(1.0 / current);
     }
 
     // Recentre on the origin so orbiting doesn't swing around empty space.
@@ -63,15 +59,49 @@ function Model({ modelPath, size }: { modelPath: string; size?: Props["size"] })
     const centre = new THREE.Vector3();
     centred.getCenter(centre);
     copy.position.sub(centre);
-
-    return copy;
+    // the turntable spins about Y, so frame the bounding sphere
+    const sphere = centred.getBoundingSphere(new THREE.Sphere());
+    return { object: copy, radius: sphere.radius || 1 };
   }, [scene, size]);
+
+  useEffect(() => { onRadius(radius); }, [radius, onRadius]);
 
   useFrame((_, delta) => {
     if (ref.current) ref.current.rotation.y += delta * 0.15;
   });
 
-  return <group ref={ref}><primitive object={cloned} /></group>;
+  return <group ref={ref}><primitive object={object} /></group>;
+}
+
+/**
+ * Fit the whole model in view with ~10% margin, on load and whenever the
+ * viewer is resized (client brief bug #5: big pieces were cut off at the edge).
+ */
+function FitCamera({ radius }: { radius: number }) {
+  const { camera, size } = useThree();
+  const controls = useThree(s => s.controls) as unknown as { target: THREE.Vector3; minDistance: number; maxDistance: number; update: () => void } | null;
+  /* eslint-disable react-hooks/immutability -- three.js camera and controls are mutable objects by design */
+  useEffect(() => {
+    const cam = camera as THREE.PerspectiveCamera;
+    const vFov = THREE.MathUtils.degToRad(cam.fov);
+    const hFov = 2 * Math.atan(Math.tan(vFov / 2) * (size.width / Math.max(1, size.height)));
+    const fit = Math.min(vFov, hFov);
+    const dist = (radius / Math.sin(fit / 2)) * 1.1;
+    const dir = new THREE.Vector3(1, 0.65, 1).normalize();
+    cam.position.copy(dir.multiplyScalar(dist));
+    cam.near = Math.max(0.01, dist / 100);
+    cam.far = dist * 20;
+    cam.updateProjectionMatrix();
+    cam.lookAt(0, 0, 0);
+    if (controls) {
+      controls.target.set(0, 0, 0);
+      controls.minDistance = radius * 1.05;
+      controls.maxDistance = dist * 3;
+      controls.update();
+    }
+  }, [camera, size.width, size.height, radius, controls]);
+  /* eslint-enable react-hooks/immutability */
+  return null;
 }
 
 function Fallback() {
@@ -83,6 +113,7 @@ function Fallback() {
 }
 
 export default function ModelViewer({ modelPath, size }: Props) {
+  const [radius, setRadius] = useState(1);
   return (
     <Canvas
       camera={{ position: [1.8, 1.2, 1.8], fov: 40 }}
@@ -91,15 +122,14 @@ export default function ModelViewer({ modelPath, size }: Props) {
       style={{ background: "#F1F4F4" }}
     >
       <Suspense fallback={<Fallback />}>
-        <Stage intensity={0.4} environment="city" adjustCamera={1.1} shadows="contact">
-          <Model modelPath={modelPath} size={size} />
+        <Stage intensity={0.4} environment="city" adjustCamera={false} shadows="contact">
+          <Model modelPath={modelPath} size={size} onRadius={setRadius} />
         </Stage>
       </Suspense>
+      <FitCamera radius={radius} />
       <OrbitControls
         makeDefault
         enablePan={false}
-        minDistance={0.8}
-        maxDistance={6}
         // Stop below the floor — an upside-down sofa is not a feature.
         maxPolarAngle={Math.PI / 2.05}
       />
