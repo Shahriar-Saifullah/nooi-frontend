@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import {
   Search, Minus, Plus, RotateCcw, Sofa,
   ChevronLeft, Share2, Download,
-  SlidersHorizontal, Loader2, RotateCw, Trash2,
+  SlidersHorizontal, Loader2, RotateCw, Trash2, Crosshair,
   Image as ImageIcon, Box,
   Video, Pause, Play, Square, Circle,
   Link2, Check, X, Camera, Maximize2, ArrowLeftRight, Undo2, Redo2,
@@ -37,7 +37,7 @@ import {
 import { cleanCeiling, DEFAULT_CEILING_M, MAX_CEILING_M, MIN_CEILING_M } from "@/lib/walls/heights";
 import {
   snapToWall, resolveCollision, prefersWall, pointInPoly, pushOutOfWalls,
-  planWallsToWorld, settleClearOfWalls,
+  planWallsToWorld, settleClearOfWalls, roomAt,
   type WorldWall, type Footprint, type Poly,
 } from "@/lib/placement/snap";
 import {
@@ -85,6 +85,7 @@ import {
 import { WINDOW_STYLES, FRAME_FINISHES, DEFAULT_WINDOW_STYLE, DEFAULT_FRAME, type WindowStyle, type FrameFinish } from "@/lib/walls/windowStyles";
 import { rowSpots, gridSpots, aroundSpots, spotProblem, type Spot } from "@/lib/placement/array";
 import { roomPolygonScene } from "@/lib/export/furnitureSheet";
+import { fitsInRoom as fitsInRoomBox } from "@/lib/listings/size";
 import {
   openingKey, openingSpan, placeOpening, wallIndexOf, openingsAfterWallDelete,
   type PlanOpening, type OpeningType,
@@ -203,6 +204,9 @@ export default function CanvasPage() {
 
   useEffect(() => { setMounted(true); }, []);
 
+  // the project's saved data has arrived (used by ?place=)
+  const [projectReady, setProjectReady] = useState(false);
+
   // ── Open a specific project from the dashboard (?projectId=…) ─────────────
   // The store may still hold a different project from an earlier session;
   // the URL param is the source of truth when present.
@@ -283,6 +287,7 @@ export default function CanvasPage() {
             setKitchen({ runs: savedKitchen.runs, style: { ...DEFAULT_KITCHEN_STYLE, ...(savedKitchen.style ?? {}) } });
           }
           kitchenLoaded.current = true;
+          setProjectReady(true);
           if (!haveStoreRooms && apiRooms.length > 0) {
             // server rooms only when the store has none — the user's freshly
             // edited names in the store always win
@@ -425,6 +430,23 @@ export default function CanvasPage() {
     return true;
   };
 
+  /**
+   * A piece bigger than the room it is dropped in (or the whole plan) is
+   * refused with a clear message — usually a listing typed in mm instead of
+   * cm (client brief bug #15, lib/listings/size).
+   */
+  const tooBigHere = (size: { w: number; d: number }, name: string, x: number, z: number): string | null => {
+    const totalW = roomDimensionsCm.width / 100, totalD = roomDimensionsCm.depth / 100;
+    const polys = rooms.map(r => roomPolygonScene(r, totalW, totalD)).filter((p): p is [number, number][] => !!p);
+    const here = roomAt(x, z, polys.map((poly, i) => ({ id: String(i), poly })));
+    const box = here
+      ? (() => { const xs = here.poly.map(p => p[0]), zs = here.poly.map(p => p[1]); return { w: Math.max(...xs) - Math.min(...xs), d: Math.max(...zs) - Math.min(...zs) }; })()
+      : { w: totalW, d: totalD };
+    if (!(box.w > 0 && box.d > 0) || fitsInRoomBox({ w: size.w / 100, d: size.d / 100 }, box)) return null;
+    const m = (v: number) => `${Math.round(v * 100) / 100} m`;
+    return `${name} is ${m(size.w / 100)} × ${m(size.d / 100)} — bigger than ${here ? "this room" : "the whole plan"} (${m(box.w)} × ${m(box.d)}). Its listing size is probably wrong.`;
+  };
+
   const addFurniture = (cat: CatalogItem, position: [number, number, number], rotation = 0) => {
     const newItem: PlacedFurniture = {
       id: `${cat.id}-${Date.now()}`,
@@ -498,6 +520,10 @@ export default function CanvasPage() {
     }
     const hit = sceneRef.current?.floorPointFromNdc(nx, ny, isCeiling ? "ceiling" : "floor");
     let x = hit ? hit[0] : 0, z = hit ? hit[1] : 0;
+    {
+      const big = tooBigHere(cat.size, cat.name, x, z);
+      if (big) { noRoomToast(big); return; }
+    }
     // a floor item dropped on or against a wall steps clear of it; with no
     // wall-free spot nearby it is not placed at all
     if (!isCeiling) {
@@ -627,6 +653,9 @@ export default function CanvasPage() {
     await ensureShopItems([id]);
     const cat = catalogById(id);
     if (!cat) { noRoomToast("This product doesn't have a 3D model yet."); return false; }
+    const cur = placedFurniture.find(f => f.id === selectedFurnitureId);
+    const big = cur ? tooBigHere(cat.size, product.title, cur.position[0], cur.position[2]) : null;
+    if (big) { noRoomToast(big); return false; }
     return changeFloorItem(selectedFurnitureId, {
       modelId: cat.id, name: cat.name,
       width: cat.size.w, depth: cat.size.d, height: cat.size.h,
@@ -670,6 +699,9 @@ export default function CanvasPage() {
     // changeFloorItem reads the current furniture and walls
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedFurnitureId, placedFurniture, rfWalls]);
+
+  // "Focus" button: the camera moves to the selected piece only when asked (bug #18)
+  const [focusNonce, setFocusNonce] = useState(0);
 
   const handleRotate = () => {
     const f = placedFurniture.find(p => p.id === selectedFurnitureId);
@@ -1187,6 +1219,41 @@ export default function CanvasPage() {
   const worldWalls = (): WorldWall[] =>
     planWallsToWorld(rfWalls, roomDimensionsCm.width / 100, roomDimensionsCm.depth / 100);
   useEffect(() => { placementWalls.current = worldWalls(); });
+
+  // ── "Place in my room" from a product page (?place=<productId>) ───────────
+  // Once the project has loaded, the product is added in the middle of the
+  // largest room (stepping clear of walls), or refused with the reason.
+  const placeHandled = useRef(false);
+  useEffect(() => {
+    if (!projectReady || placeHandled.current || rooms.length === 0) return;
+    const q = new URLSearchParams(window.location.search);
+    const productId = q.get("place");
+    if (!productId) return;
+    placeHandled.current = true;
+    q.delete("place");
+    window.history.replaceState(null, "", `${window.location.pathname}${q.toString() ? `?${q}` : ""}`);
+    (async () => {
+      const id = shopId(productId);
+      await ensureShopItems([id]);
+      const cat = catalogById(id);
+      if (!cat) { noRoomToast("This product can't be placed yet — it has no size or 3D model."); return; }
+      const totalW = roomDimensionsCm.width / 100, totalD = roomDimensionsCm.depth / 100;
+      const polys = rooms.map(r => roomPolygonScene(r, totalW, totalD)).filter((p): p is [number, number][] => !!p);
+      const area = (p: [number, number][]) => Math.abs(p.reduce((a, [x, z], i) => { const [x2, z2] = p[(i + 1) % p.length]; return a + x * z2 - x2 * z; }, 0)) / 2;
+      const biggest = [...polys].sort((a, b) => area(b) - area(a))[0];
+      let x = 0, z = 0;
+      if (biggest) { x = biggest.reduce((a, p) => a + p[0], 0) / biggest.length; z = biggest.reduce((a, p) => a + p[1], 0) / biggest.length; }
+      const big = tooBigHere(cat.size, cat.name, x, z);
+      if (big) { noRoomToast(big); return; }
+      const clear = settleClearOfWalls({ x, z, w: cat.size.w / 100, d: cat.size.d / 100, rotation: 0 }, placementWalls.current);
+      if (!clear) { noRoomToast(`There isn't open floor for the ${cat.name.toLowerCase()} — clear some space and add it from "From the shop".`); return; }
+      const y = supportHeightAt(clear.x, clear.z, { width: cat.size.w, depth: cat.size.d, mountType: cat.mountType });
+      addFurniture(cat, [clear.x, y, clear.z]);
+      noRoomToast(`Added ${cat.name}. Drag it where you want it.`);
+    })();
+    // runs once, when the project is ready
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectReady, rooms.length]);
 
   // ── Array: repeat the selected piece ──────────────────────────────────────
   // In a row, a grid, or round a table (lib/placement/array). The spots are
@@ -2687,6 +2754,9 @@ export default function CanvasPage() {
                   <button onClick={handleRotate} className="flex-1 flex items-center justify-center gap-1.5 py-2 bg-white border border-[#e5e5e5] rounded-[8px] text-[11px] font-medium text-[#525252] hover:border-[#004643] hover:text-[#004643] transition-all">
                     <RotateCw size={12} />Rotate
                   </button>
+                  <button onClick={() => setFocusNonce(n => n + 1)} title="Bring the camera to this piece" className="flex-1 flex items-center justify-center gap-1.5 py-2 bg-white border border-[#e5e5e5] rounded-[8px] text-[11px] font-medium text-[#525252] hover:border-[#004643] hover:text-[#004643] transition-all">
+                    <Crosshair size={12} />Focus
+                  </button>
                   <button onClick={handleDelete} className="flex-1 flex items-center justify-center gap-1.5 py-2 bg-white border border-[#e5e5e5] rounded-[8px] text-[11px] font-medium text-[#ef4444] hover:border-[#ef4444] transition-all">
                     <Trash2 size={12} />Delete
                   </button>
@@ -3351,6 +3421,7 @@ export default function CanvasPage() {
               {mounted && (
                 <ThreeSceneV2
                   ref={sceneRef}
+                  focusNonce={focusNonce}
                   roomWidthCm={roomDimensionsCm.width}
                   roomDepthCm={roomDimensionsCm.depth}
                   visualScale={roomDimensionsCm.visualScale}

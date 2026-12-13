@@ -6,6 +6,7 @@ import { cleanExtras, cleanCategories, cleanCertificates, cleanPatents, cleanOri
 import { TERMS_VERSIONS } from "@/lib/legal/terms";
 import { cleanOptionGroups, cleanPricing } from "@/lib/listings/configure";
 import { cleanHsCode, cleanMoq, cleanPackaging } from "@/lib/listings/factoryDetails";
+import { cleanDims } from "@/lib/listings/size";
 import { cleanFx, currencyOf, formatVendorMoney, fromSar, fxFactor, mapOptionPrices, toSar } from "@/lib/listings/fx";
 
 /** The rate Nooi prices listings with today (platform_settings, admin Settings). */
@@ -17,6 +18,7 @@ async function fxNow(adminClient: any) {
 import { cleanDraftDrawings, cleanSizeNote, cleanSizeRanges } from "@/lib/listings/factory";
 import { bigPriceChange, priceChangePercent } from "@/lib/listings/priceChange";
 
+import { isRealPhoto } from "@/lib/listings/photos";
 /** The form's category → furniture type, grouping and default 3D model (lib/listings/extras). */
 function getCategoryInfo(rawCat: string) {
   const c = listingCategory(rawCat);
@@ -42,13 +44,9 @@ function cleanPhotoViews(raw: unknown, images: unknown): { view: string; url: st
   return out.length ? out : undefined;
 }
 
-/** Width/depth/height in cm, each 1–2000; anything else is ignored. */
-function cleanDimensions(raw: unknown): { width: number; depth: number; height: number } | null {
-  const d = raw as { width?: unknown; depth?: unknown; height?: unknown } | null;
-  const nums = [d?.width, d?.depth, d?.height].map((v) => Number(v));
-  if (!nums.every((n) => Number.isFinite(n) && n >= 1 && n <= 2000)) return null;
-  const [width, depth, height] = nums.map((n) => Math.round(n * 10) / 10);
-  return { width, depth, height };
+/** Width/depth/height in cm (lib/listings/size): 1–600 cm, or up to 20 m when the vendor confirmed. */
+function cleanDimensions(raw: unknown, confirmed = false): { width: number; depth: number; height: number } | null {
+  return cleanDims(raw, confirmed);
 }
 
 async function generateUniqueSku(
@@ -190,7 +188,7 @@ export async function GET(req: Request) {
         submitted_at,
         reviewed_at,
         product_variants (*),
-        product_model_jobs ( status, updated_at )
+        product_model_jobs ( id, status, updated_at, error )
       `)
       .in("retailer_id", retailerIds)
       .order("created_at", { ascending: false });
@@ -199,9 +197,27 @@ export async function GET(req: Request) {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 });
     }
 
+    // Where each listing's 3D model is in Nooi's queue (client brief bug #6):
+    // position among every waiting job, oldest first.
+    const { data: queue } = await adminClient.from("product_model_jobs")
+      .select("id, error").in("status", ["queued", "processing"]).order("created_at", { ascending: true }).limit(1000);
+    const pos = new Map<string, number>(((queue ?? []) as { id: string }[]).map((j, i) => [j.id, i + 1]));
+    const shaped = ((products || []) as Array<Record<string, unknown> & { product_model_jobs?: unknown }>).map((p) => {
+      const job = ((p.product_model_jobs || []) as { id: string; status: string; error?: string | null }[])
+        .find((j) => j.status === "queued" || j.status === "processing");
+      return {
+        ...p,
+        model_queue: job ? {
+          position: pos.get(job.id) ?? null,
+          of: queue?.length ?? 0,
+          paused_for_credits: /credit/i.test(job.error ?? ""),
+        } : null,
+      };
+    });
+
     return NextResponse.json({
       success: true,
-      products: products || [],
+      products: shaped,
     });
   } catch (err: any) {
     console.error("[Vendor Listings GET Exception]:", err);
@@ -358,6 +374,12 @@ export async function POST(req: Request) {
       retailer = newRetailer;
     }
 
+    // Size: never guess. An 18 m "table" (mm typed as cm) is refused unless confirmed.
+    const dims = dimensions_cm === undefined ? null : cleanDimensions(dimensions_cm, body.size_confirmed === true);
+    if (dimensions_cm !== undefined && !dims) {
+      return NextResponse.json({ success: false, error: "Check the size: each side must be 1–600 cm (tick the confirmation for larger pieces)." }, { status: 400 });
+    }
+
     // 2. Map category to taxonomy
     const { typeId, category: catGroup, canvasModelId } = getCategoryInfo(category);
     // The vendor enters prices in its own currency; shoppers pay SAR at
@@ -390,7 +412,7 @@ export async function POST(req: Request) {
         // More categories, certificates, patents, origin, ships-to (lib/listings/extras).
         ...cleanExtras(category, body),
         // per piece / per metre of width, and shopper options (lib/listings/configure)
-        ...cleanPricing(body, cleanDimensions(dimensions_cm)?.width ?? null),
+        ...cleanPricing(body, dims?.width ?? null),
         options: mapOptionPrices(cleanOptionGroups(body.options), (n) => toSar(n, factor)),
         currency,
         fx_factor: factor,
@@ -451,10 +473,8 @@ export async function POST(req: Request) {
           ? parseInt(v.stock || stock || "10", 10) || 10
           : 99;
 
-      const validImgs =
-        Array.isArray(images) && images.length > 0
-          ? images
-          : ["https://picsum.photos/seed/" + encodeURIComponent(title) + "/800/600"];
+      // no stock placeholder pictures (client brief bug #17)
+      const validImgs = Array.isArray(images) ? images.filter(isRealPhoto) : [];
 
       variantRows.push({
         product_id: newProduct.id,
@@ -462,7 +482,7 @@ export async function POST(req: Request) {
         color: v.name || "Standard",
         material: "Wood / Fabric",
         // The canvas places the 3D model at exactly this size.
-        dimensions_cm: cleanDimensions(dimensions_cm) ?? { width: 120, height: 75, depth: 80 },
+        dimensions_cm: dims ?? { width: 120, height: 75, depth: 80 },
         stock_quantity: vStock,
         price: parsedPrice,
         images: validImgs,

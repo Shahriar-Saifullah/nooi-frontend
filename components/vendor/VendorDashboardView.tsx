@@ -25,6 +25,7 @@ import StoreLogoField, { uploadVendorAsset } from "@/components/vendor/StoreLogo
 import TermsGate from "@/components/legal/TermsGate";
 import { EMPTY_EXTRAS, LISTING_CATEGORIES, SHOP_GROUPS, categoryLabel, extrasForCountry, extrasProblem, type ListingExtras } from "@/lib/listings/extras";
 import { getVendorSettings, type VendorSettings } from "@/lib/api/vendorSettings";
+import { SIZE_UNITS, dimsToCm, sizeProblem, type SizeUnit } from "@/lib/listings/size";
 import { CURRENCIES, currencyLabel, currencyOf, formatVendorMoney, fromSar, netOfCommission, toSar, type Currency } from "@/lib/listings/fx";
 import { countryName } from "@/lib/listings/countries";
 import { requestApi } from "@/lib/api/http";
@@ -239,6 +240,8 @@ export default function VendorDashboardView({
     submittedAt?: Date | null;
     /** live: shoppers can see it in 3D · making: Nooi is building it · none */
     model3d?: "live" | "making" | "none";
+    /** place in Nooi's 3D queue while it is being made */
+    modelQueue?: { position: number | null; of: number; paused_for_credits: boolean } | null;
     updatedAt: Date;
   }>>([]);
   const productsRef = useRef(products);
@@ -258,6 +261,11 @@ export default function VendorDashboardView({
   const [nlPrice, setNlPrice] = useState("");
   /** Real size in cm. The 3D model is shown at exactly this size in shoppers' rooms. */
   const [nlDims, setNlDims] = useState({ width: "", depth: "", height: "" });
+  // the unit the vendor measures in; stored in cm (lib/listings/size)
+  const [nlUnit, setNlUnit] = useState<SizeUnit>("cm");
+  const [nlSizeOk, setNlSizeOk] = useState(false);
+  const nlDimsCm = dimsToCm(nlDims, nlUnit);
+  const nlSizeCheck = sizeProblem(nlDimsCm);
   const [nlStock, setNlStock] = useState("");
   /** More categories, origin, ships-to, certificates, patents. */
   const [nlExtras, setNlExtras] = useState<ListingExtras>(EMPTY_EXTRAS);
@@ -806,6 +814,7 @@ export default function VendorDashboardView({
               : ((p.product_model_jobs || []) as { status: string }[]).some((j) => ["queued", "processing", "review"].includes(j.status))
                 ? "making"
                 : "none",
+            modelQueue: p.model_queue ?? null,
             updatedAt: new Date(p.reviewed_at || p.submitted_at || p.created_at || Date.now()),
           }));
           setProducts((prev) => {
@@ -1166,6 +1175,8 @@ export default function VendorDashboardView({
     setNlKind(fulfillmentType === "Factory" ? "Made to order" : "In stock");
     setNlPrice("");
     setNlDims({ width: "", depth: "", height: "" });
+    setNlUnit("cm");
+    setNlSizeOk(false);
     setNlExtras(extrasForCountry(vendorCountryCode));
     setNlFactory(EMPTY_LISTING_FACTORY);
     setNlPricing(EMPTY_PRICING);
@@ -1316,10 +1327,8 @@ export default function VendorDashboardView({
     setIsPublishing(true);
     setNlErr("");
     const validImages = nlImages.filter((img) => img.url && !img.isUploading).map((img) => img.url);
-    const finalImages =
-      validImages.length > 0
-        ? validImages
-        : [`https://picsum.photos/seed/${encodeURIComponent(nlTitle.trim())}/800/600`];
+    // no stock placeholder pictures (bug #17): a listing without photos has none
+    const finalImages = validImages;
 
     try {
       let token: string | undefined;
@@ -1356,11 +1365,8 @@ export default function VendorDashboardView({
           variants: nlVars,
           images: finalImages,
           model_url: nlModel?.url || undefined,
-          dimensions_cm: {
-            width: Number(nlDims.width),
-            depth: Number(nlDims.depth),
-            height: Number(nlDims.height),
-          },
+          dimensions_cm: nlDimsCm ?? undefined,
+          size_confirmed: nlSizeOk,
           photo_views: nlImages
             .filter((x) => x.url && x.view && !x.isUploading)
             .map((x) => ({ view: x.view, url: x.url })),
@@ -3161,9 +3167,13 @@ export default function VendorDashboardView({
                         </div>
 
                         {/* 3D model */}
-                        <span title={p.model3d === "none" ? "Nooi makes a 3D model from your photos after approval" : undefined}
+                        <span title={p.model3d === "none" ? tr("Nooi makes a 3D model from your photos after approval")
+                          : p.modelQueue?.paused_for_credits ? tr("Nooi is topping up its 3D credits; your model will continue automatically.")
+                          : p.modelQueue?.position ? `${p.modelQueue.position} / ${p.modelQueue.of}` : undefined}
                           style={{ flex: "0 0 70px", fontSize: "12px", color: p.model3d === "live" ? "#28603A" : p.model3d === "making" ? "#8A5A00" : "#8E9493" }}>
-                          {p.model3d === "live" ? "Ready" : p.model3d === "making" ? "Being made" : "Not yet"}
+                          {p.model3d === "live" ? tr("Ready") : p.model3d === "making"
+                            ? (p.modelQueue?.paused_for_credits ? tr("Paused") : p.modelQueue?.position ? `${tr("In queue")} #${p.modelQueue.position}` : tr("Being made"))
+                            : tr("Not yet")}
                         </span>
 
                         {/* Lead time */}
@@ -3771,7 +3781,17 @@ export default function VendorDashboardView({
 
                   {/* Real-world size — the 3D model is placed in rooms at exactly this size */}
                   <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                    <span style={{ fontSize: "13px", fontWeight: 500, color: "#343837" }}>Size (cm)</span>
+                    <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: "13px", fontWeight: 500, color: "#343837" }}>
+                      {tr("Size")}
+                      <span role="group" aria-label="Unit" style={{ display: "flex", border: "1px solid #D5DBDA", borderRadius: "6px", overflow: "hidden" }}>
+                        {SIZE_UNITS.map((u) => (
+                          <button key={u.id} type="button" aria-pressed={nlUnit === u.id} onClick={() => { setNlUnit(u.id); setNlSizeOk(false); setNlErr(""); }}
+                            style={{ border: "none", padding: "3px 10px", fontSize: "12px", cursor: "pointer", background: nlUnit === u.id ? "#004643" : "#FFFFFF", color: nlUnit === u.id ? "#FFFFFF" : "#343837" }}>
+                            {u.label}
+                          </button>
+                        ))}
+                      </span>
+                    </span>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "10px" }}>
                       {([
                         ["width", "Width", "e.g. 220"],
@@ -3784,8 +3804,8 @@ export default function VendorDashboardView({
                             type="text"
                             inputMode="decimal"
                             value={nlDims[key]}
-                            onChange={(e) => { setNlDims((d) => ({ ...d, [key]: e.target.value })); setNlErr(""); }}
-                            placeholder={hint}
+                            onChange={(e) => { setNlDims((d) => ({ ...d, [key]: e.target.value })); setNlSizeOk(false); setNlErr(""); }}
+                            placeholder={`e.g. ${Math.round(Number(hint.replace(/\D/g, "")) * (SIZE_UNITS.find((u) => u.id === nlUnit)?.perCm ?? 1))}`}
                             style={{ padding: "10px 12px", border: "1px solid #D5DBDA", borderRadius: "8px", fontSize: "14px", background: "#FFFFFF", color: "#101212", outline: "none" }}
                           />
                         </label>
@@ -3794,6 +3814,23 @@ export default function VendorDashboardView({
                     <span style={{ fontSize: "12px", color: "#646968" }}>
                       {tr("Width is side to side, depth is front to back. Shoppers place your piece in their rooms at this exact size.")}
                     </span>
+                    {nlSizeCheck && "needsConfirm" in nlSizeCheck && (
+                      <div style={{ background: "#FFFBF2", border: "1px solid #F7DFAD", borderRadius: "8px", padding: "10px 12px", display: "flex", flexDirection: "column", gap: "6px", fontSize: "12.5px", color: "#563D00" }}>
+                        <span>{nlSizeCheck.needsConfirm}</span>
+                        <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+                          {nlUnit === "cm" && (
+                            <button type="button" onClick={() => { setNlUnit("mm"); setNlErr(""); }}
+                              style={{ background: "#004643", color: "#FFFFFF", border: "none", borderRadius: "6px", padding: "5px 10px", fontSize: "12px", cursor: "pointer" }}>
+                              {tr("Yes, these are millimetres")}
+                            </button>
+                          )}
+                          <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
+                            <input type="checkbox" checked={nlSizeOk} onChange={(e) => { setNlSizeOk(e.target.checked); setNlErr(""); }} />
+                            {tr("The size is correct")}
+                          </label>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <ListingExtrasFields
@@ -3867,14 +3904,11 @@ export default function VendorDashboardView({
                         );
                         return;
                       }
-                      if ([nlDims.width, nlDims.depth, nlDims.height].some((v) => {
-                        const n = Number(v);
-                        return !v.trim() || !Number.isFinite(n) || n < 1 || n > 2000;
-                      })) {
-                        setNlErr("Please enter the width, depth and height in cm (1–2000).");
+                      if (nlSizeCheck && ("error" in nlSizeCheck || !nlSizeOk)) {
+                        setNlErr("error" in nlSizeCheck ? nlSizeCheck.error : `${nlSizeCheck.needsConfirm} Tick the box under the size to confirm.`);
                         return;
                       }
-                      const extrasErr = extrasProblem(nlExtras) ?? pricingProblem(nlPricing, Number(nlDims.width)) ?? sizeRangesProblem(nlFactory) ?? factoryDetailsProblem(nlShip);
+                      const extrasErr = extrasProblem(nlExtras) ?? pricingProblem(nlPricing, nlDimsCm?.width ?? 0) ?? sizeRangesProblem(nlFactory) ?? factoryDetailsProblem(nlShip);
                       if (extrasErr) {
                         setNlErr(extrasErr);
                         return;
@@ -4546,7 +4580,7 @@ export default function VendorDashboardView({
 
                     <span style={{ color: "#646968" }}>{tr("Size")}</span>
                     <span style={{ color: "#101212" }}>
-                      {nlDims.width} × {nlDims.depth} × {nlDims.height} cm (W × D × H)
+                      {nlDims.width} × {nlDims.depth} × {nlDims.height} {nlUnit} (W × D × H){nlUnit !== "cm" && nlDimsCm ? ` = ${nlDimsCm.width} × ${nlDimsCm.depth} × ${nlDimsCm.height} cm` : ""}
                     </span>
 
                     <span style={{ color: "#646968" }}>{tr("Made in")}</span>

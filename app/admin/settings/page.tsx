@@ -82,7 +82,9 @@ function PlatformForm() {
           </label>
           <label className="text-[12px] text-[#646968]">Payout hold after delivery (days)
             <input className={input} disabled={ro} inputMode="numeric" value={String(s.payout_hold_days)} onChange={e => set("payout_hold_days", e.target.value)} />
-            <span className="mt-1 block text-[11px] text-[#8E9493]">0 pays as soon as an approved order is delivered. A hold covers returns.</span>
+            <span className="mt-1 block text-[11px] text-[#8E9493]">
+              Vendors are paid {Math.max(Number(s.payout_hold_days) || 0, Number(s.return_window_days) || 0)} days after delivery: never before the return window closes, so a refund can always come out of unpaid earnings.
+            </span>
           </label>
           <label className="text-[12px] text-[#646968]">Return window (days after delivery)
             <input className={input} disabled={ro} inputMode="numeric" value={String(s.return_window_days)} onChange={e => set("return_window_days", e.target.value)} />

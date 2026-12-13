@@ -23,6 +23,8 @@ interface Room {
   height: string;
   color: string;
   confidenceColor: string;
+  /** the user confirmed a low-confidence room (bug #20) */
+  checked?: boolean;
   box?: RoomBox; // current position on the floor plan image, as % (top/left/width/height)
   polygon?: [number, number][]; // true room shape from the v3 pipeline (% coords)
   pxSize?: { w: number; h: number }; // room extent in image pixels (for scale auto-fill)
@@ -40,6 +42,8 @@ interface Room {
 interface CreateProjectModalProps {
   isOpen: boolean;
   onClose: () => void;
+  /** pre-filled name, e.g. from Home Planner's "Start Design" */
+  initialName?: string;
 }
 
 // ── Sample floor plans for users who don't have their own ─────────────────────
@@ -104,11 +108,33 @@ function autoFillDimensions(
   });
 }
 
-export default function CreateProjectModal({ isOpen, onClose }: CreateProjectModalProps) {
+/** Metres shown to the centimetre ("3.86"), whatever precision came in. */
+/** Rooms the AI is unsure of (under 80%) must be confirmed or fixed (bug #20). */
+const needsCheck = (r: { confidence: string; checked?: boolean }) => !r.checked && parseFloat(r.confidence) < 80;
+const GENERIC_NAME = /^\s*(room|space|area)\s*\d*\s*$/i;
+const ROOM_NAMES = ["Living room", "Majlis", "Bedroom", "Master bedroom", "Kitchen", "Dining room", "Bathroom", "Corridor", "Entrance", "Maid's room", "Laundry", "Storage", "Balcony", "Office"];
+/** A likely name from the room's shape and size, for generic names like "Room 3". */
+function suggestRoomName(r: { name: string; length: string; width: string }): string | null {
+  if (!GENERIC_NAME.test(r.name)) return null;
+  const a = parseFloat(r.length), b = parseFloat(r.width);
+  if (!(a > 0 && b > 0)) return null;
+  const long = Math.max(a, b), short = Math.min(a, b);
+  if (short <= 1.6 && long / short >= 2.5) return "Corridor";
+  if (a * b <= 6) return "Bathroom";
+  if (a * b >= 20) return "Living room";
+  return "Bedroom";
+}
+
+function metres(v: string | number | null | undefined): string {
+  const n = Number(v);
+  return Number.isFinite(n) && String(v ?? "").trim() !== "" ? String(Math.round(n * 100) / 100) : String(v ?? "");
+}
+
+export default function CreateProjectModal({ isOpen, onClose, initialName = "" }: CreateProjectModalProps) {
   const router = useRouter();
   const { setProject } = useProjectStore();
   const [step, setStep] = useState(1);
-  const [projectName, setProjectName] = useState("");
+  const [projectName, setProjectName] = useState(initialName);
   const [projectType, setProjectType] = useState("");
   const [address, setAddress] = useState("");
   const [hasError, setHasError] = useState(false);
@@ -197,8 +223,10 @@ export default function CreateProjectModal({ isOpen, onClose }: CreateProjectMod
   };
 
   const handleRenameRoom = (id: string, newName: string) => {
-    setRooms(rooms.map(room => room.id === id ? { ...room, name: newName } : room));
+    // naming a room is confirming it
+    setRooms(rooms.map(room => room.id === id ? { ...room, name: newName, checked: true } : room));
   };
+  const confirmRoom = (id: string) => setRooms(rooms.map(room => room.id === id ? { ...room, checked: true } : room));
 
   const handleDeleteRoom = (id: string) => {
     const remaining = rooms.filter(room => room.id !== id);
@@ -387,8 +415,9 @@ export default function CreateProjectModal({ isOpen, onClose }: CreateProjectMod
             name:            room.name,
             confidence:      `${room.confidence}%`,
             // Use dimensions extracted from the floor plan text if available, else blank for manual entry
-            length:          room.length ? String(room.length) : "",
-            width:           room.width ? String(room.width) : "",
+            // to the centimetre: AI dimensions come as 3.8608000000000002 (bug #16)
+            length:          room.length ? metres(room.length) : "",
+            width:           room.width ? metres(room.width) : "",
             height:          "2.4",
             color:           room.color || "#e5e7eb",
             confidenceColor: room.confidence >= 85 ? "#b3b9b9" : "#9c7b31",
@@ -442,6 +471,12 @@ export default function CreateProjectModal({ isOpen, onClose }: CreateProjectMod
     if (step === 3) {
       if (rooms.length === 0) {
         setApiError("Add at least one room before continuing");
+        return;
+      }
+      const unsure = rooms.filter(needsCheck);
+      if (unsure.length) {
+        setApiError(`Check ${unsure.length === 1 ? `"${unsure[0].name}"` : `${unsure.length} rooms`} marked "Check": the AI isn't sure. Rename, fix or delete ${unsure.length === 1 ? "it" : "them"}, or press ✓ if it is right.`);
+        setSelectedRoomId(unsure[0].id);
         return;
       }
       try {
@@ -752,6 +787,7 @@ export default function CreateProjectModal({ isOpen, onClose }: CreateProjectMod
                           <p className="text-gray-400 text-[12px] text-center px-4">No rooms yet. Click + Add to add rooms manually.</p>
                         </div>
                       )}
+                      <datalist id="nooi-room-names">{ROOM_NAMES.map(n => <option key={n} value={n} />)}</datalist>
                       {rooms.map((room, index) => (
                         <div
                           key={room.id}
@@ -762,10 +798,31 @@ export default function CreateProjectModal({ isOpen, onClose }: CreateProjectMod
                           <div className="ml-[12px] flex flex-col justify-center flex-1 pr-2 min-w-0">
                             <input
                               value={room.name}
+                              list="nooi-room-names"
                               onChange={(e) => handleRenameRoom(room.id, e.target.value)}
                               onClick={(e) => e.stopPropagation()}
                               className="font-medium text-[#101212] text-[13px] leading-tight bg-transparent border-none outline-none focus:ring-1 focus:ring-[#004643] rounded px-1 -ml-1 w-full truncate"
                             />
+                            {(() => {
+                              const hint = suggestRoomName(room);
+                              const unsure = needsCheck(room);
+                              if (!hint && !unsure) return null;
+                              return (
+                                <span className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                                  {unsure && (
+                                    <>
+                                      <span className="text-[10px] font-semibold text-[#9c7b31] bg-[#fff6e0] rounded px-1">Check</span>
+                                      <button type="button" onClick={(e) => { e.stopPropagation(); confirmRoom(room.id); }}
+                                        className="text-[10.5px] text-[#004643] hover:underline" title="This room is right">✓ Looks right</button>
+                                    </>
+                                  )}
+                                  {hint && (
+                                    <button type="button" onClick={(e) => { e.stopPropagation(); handleRenameRoom(room.id, hint); }}
+                                      className="text-[10.5px] text-[#646968] hover:text-[#004643] hover:underline">Name it “{hint}”?</button>
+                                  )}
+                                </span>
+                              );
+                            })()}
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
                             <p className={`font-medium text-[11px] leading-tight ${selectedRoomId === room.id ? 'hidden' : 'group-hover/item:hidden'}`} style={{ color: room.confidenceColor }}>
@@ -857,7 +914,7 @@ export default function CreateProjectModal({ isOpen, onClose }: CreateProjectMod
                               value={room.length}
                               placeholder="—"
                               onChange={(e) => setRooms(autoFillDimensions(rooms, room.id, "length", e.target.value))}
-                              className="w-[54px] h-[28px] border border-gray-200 rounded-md text-center text-[13px] font-medium focus:border-[#004643] focus:outline-none focus:ring-1 focus:ring-[#004643] transition-colors"
+                              className="w-[64px] h-[28px] border border-gray-200 rounded-md text-center text-[13px] font-medium focus:border-[#004643] focus:outline-none focus:ring-1 focus:ring-[#004643] transition-colors"
                             />
                           </div>
                           <div className="flex justify-center">
@@ -866,7 +923,7 @@ export default function CreateProjectModal({ isOpen, onClose }: CreateProjectMod
                               value={room.width}
                               placeholder="—"
                               onChange={(e) => setRooms(autoFillDimensions(rooms, room.id, "width", e.target.value))}
-                              className="w-[54px] h-[28px] border border-gray-200 rounded-md text-center text-[13px] font-medium focus:border-[#004643] focus:outline-none focus:ring-1 focus:ring-[#004643] transition-colors"
+                              className="w-[64px] h-[28px] border border-gray-200 rounded-md text-center text-[13px] font-medium focus:border-[#004643] focus:outline-none focus:ring-1 focus:ring-[#004643] transition-colors"
                             />
                           </div>
                           <div className="flex justify-center">
@@ -874,7 +931,7 @@ export default function CreateProjectModal({ isOpen, onClose }: CreateProjectMod
                               type="text"
                               value={room.height}
                               onChange={(e) => setRooms(rooms.map(r => r.id === room.id ? { ...r, height: e.target.value } : r))}
-                              className="w-[54px] h-[28px] border border-gray-200 rounded-md text-center text-[13px] font-medium focus:border-[#004643] focus:outline-none focus:ring-1 focus:ring-[#004643] transition-colors"
+                              className="w-[64px] h-[28px] border border-gray-200 rounded-md text-center text-[13px] font-medium focus:border-[#004643] focus:outline-none focus:ring-1 focus:ring-[#004643] transition-colors"
                             />
                           </div>
                         </div>
@@ -922,7 +979,7 @@ export default function CreateProjectModal({ isOpen, onClose }: CreateProjectMod
                       {rooms.map((room, index) => (
                         <div key={room.id} className={`flex px-[20px] py-[16px] items-center ${index !== rooms.length - 1 ? 'border-b border-[#f1f4f4]' : ''}`}>
                           <p className="w-[40%] text-[13px] font-semibold text-[#101212]">{room.name}</p>
-                          <p className="w-[40%] text-[13px] font-medium text-[#8e9493]">{room.length} × {room.width} × {room.height} m</p>
+                          <p className="w-[40%] text-[13px] font-medium text-[#8e9493]">{metres(room.length)} × {metres(room.width)} × {metres(room.height)} m</p>
                           <p className="w-[20%] text-[13px] font-semibold text-[#004643] text-right">
                             {(parseFloat(room.length || "0") * parseFloat(room.width || "0")).toFixed(1)} m²
                           </p>

@@ -31,14 +31,29 @@ async function call<T>(path: string, method: "GET" | "PATCH" = "GET"): Promise<T
   return res.json() as Promise<T>;
 }
 
-export async function getNotifications(limit = 30): Promise<{ items: AppNotification[]; unread: number } | null> {
-  const json = await call<{ notifications: AppNotification[]; unread_count: number }>(`/notifications?limit=${limit}`);
-  if (!json) return null;
-  return { items: json.notifications ?? [], unread: json.unread_count ?? 0 };
+type Feed = { items: AppNotification[]; unread: number } | null;
+// One request at a time, reused for a few seconds: two bells on a page (desktop
+// + mobile header) and the focus event on load used to fetch twice (bug #11).
+let inflight: { key: number; at: number; p: Promise<Feed> } | null = null;
+const REUSE_MS = 5_000;
+
+export async function getNotifications(limit = 30, fresh = false): Promise<Feed> {
+  if (!fresh && inflight && inflight.key === limit && Date.now() - inflight.at < REUSE_MS) return inflight.p;
+  const p = (async () => {
+    const json = await call<{ notifications: AppNotification[]; unread_count: number }>(`/notifications?limit=${limit}`);
+    if (!json) return null;
+    return { items: json.notifications ?? [], unread: json.unread_count ?? 0 };
+  })();
+  inflight = { key: limit, at: Date.now(), p };
+  p.catch(() => { if (inflight?.p === p) inflight = null; });
+  return p;
 }
 
-export const markNotificationRead = (id: string) => call(`/notifications/${encodeURIComponent(id)}/read`, "PATCH");
-export const markAllNotificationsRead = () => call(`/notifications/read-all`, "PATCH");
+/** After marking read, the next load must not reuse the old answer. */
+export function forgetNotifications() { inflight = null; }
+
+export const markNotificationRead = (id: string) => { forgetNotifications(); return call(`/notifications/${encodeURIComponent(id)}/read`, "PATCH"); };
+export const markAllNotificationsRead = () => { forgetNotifications(); return call(`/notifications/read-all`, "PATCH"); };
 
 // ─── Preferences (Profile → Notifications) ───────────────────────────────────
 

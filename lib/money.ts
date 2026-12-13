@@ -4,9 +4,8 @@
  * place rather than a hunt for hard-coded "$".
  */
 
-export const DEFAULT_CURRENCY =
-  (process.env.NEXT_PUBLIC_CURRENCY ||
-    (process.env.NEXT_PUBLIC_PAYMENT_PROVIDER === "moyasar" ? "SAR" : "USD")).toUpperCase();
+// SAR: every listing price is stored in SAR (client brief bug #7).
+export const DEFAULT_CURRENCY = (process.env.NEXT_PUBLIC_CURRENCY || "SAR").toUpperCase();
 
 const SYMBOLS: Record<string, { en: string; ar: string }> = {
   SAR: { en: "SAR ", ar: "ر.س " },

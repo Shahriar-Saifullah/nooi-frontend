@@ -236,7 +236,8 @@ function normaliseRaw(row: any): MarketplaceProduct {
     shop_group: row.shop_group ?? "Other",
     type_name: row.type_name ?? null,
     model_url: modelUrl,
-    is_3d: Boolean(row.canvas_model_id || modelUrl),
+    // only a live model of this listing — not a generic library stand-in (canvas_model_id)
+    is_3d: Boolean(modelUrl),
     in_stock: variants.some((v: ProductVariant) => v.stock_quantity > 0),
     retailer: row.retailer ?? row.retailers ?? null,
     variants,

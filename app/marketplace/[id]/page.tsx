@@ -40,6 +40,9 @@ import ProductConfigurator from "@/components/marketplace/ProductConfigurator";
 import FavouriteButton from "@/components/FavouriteButton";
 import { configKey, priceLine, pricingOf, HEIGHT_LIMITS } from "@/lib/listings/configure";
 import { packagingLine } from "@/lib/listings/factoryDetails";
+import { getCurrentUser } from "@/lib/api/auth";
+import { listProjects } from "@/lib/api/projects";
+import { newProjectHref, rememberAfterAuth } from "@/lib/startPlanner";
 import { addCartLine, clampWidth, lineConfig, listedWidthCm } from "@/lib/listings/cartLine";
 import { useLanguage } from "@/lib/i18n/useTranslations";
 import { useCartStore } from "@/lib/store/cart.store";
@@ -53,6 +56,7 @@ import { sizeGuidance } from "@/lib/listings/factory";
 
 // three touches window on import, and the GLB is megabytes — only load the
 // viewer when the shopper opens the 3D tab.
+const ViewInAR = dynamic(() => import("@/components/marketplace/ViewInAR"), { ssr: false });
 const ModelViewer = dynamic(() => import("@/components/marketplace/ModelViewer"), {
   ssr: false,
   loading: () => (
@@ -68,8 +72,8 @@ const COPY = {
     quantity: "Quantity", addToCart: "Add to cart", buyNow: "Buy now",
     soldOut: "Sold out", inStock: (n: number) => `${n} in stock`,
     lowStock: (n: number) => `Only ${n} left`, delivery: "Delivery estimate",
-    estimated: "Estimated arrival", placeTitle: "Place in my design",
-    placeSub: (name: string) => `Open ${name} with this piece`,
+    estimated: "Estimated arrival", placeTitle: "Place in my room",
+    placeSub: (name: string) => `See ${name} in your own plan, at its real size`,
     details: "Details", reviews: "Reviews", noReviews: "No reviews yet.",
     moreFrom: (v: string) => `More from ${v}`, notFound: "Product not found",
     notFoundBody: "This product may have been removed or is no longer stocked.",
@@ -85,7 +89,7 @@ const COPY = {
     soldOut: "نفدت الكمية", inStock: (n: number) => `${n} متوفر`,
     lowStock: (n: number) => `بقي ${n} فقط`, delivery: "تقدير التوصيل",
     estimated: "الوصول المتوقع", placeTitle: "ضعها في تصميمي",
-    placeSub: (name: string) => `فتح ${name} مع هذه القطعة`,
+    placeSub: (name: string) => `شاهد ${name} في مخططك بحجمه الحقيقي`,
     details: "التفاصيل", reviews: "التقييمات", noReviews: "لا توجد تقييمات بعد.",
     moreFrom: (v: string) => `المزيد من ${v}`, notFound: "المنتج غير موجود",
     notFoundBody: "ربما تمت إزالة هذا المنتج أو لم يعد متوفرًا.",
@@ -208,6 +212,29 @@ function ProductDetailInner() {
       day: "numeric", month: "long", year: "numeric",
     });
   }, [product, isArabic]);
+
+  const sizeCm = useMemo(() => variant && Number(variant.width_cm) > 0
+    ? { w: Number(variant.width_cm), d: Number(variant.depth_cm ?? 0), h: Number(variant.height_cm ?? 0) } : null, [variant]);
+
+  // "Place in my room": the shopper's planner project (the one they came from,
+  // else their latest), or a new one; guests sign up first and come back here.
+  const [placing, setPlacing] = useState(false);
+  const placeInRoom = useCallback(async () => {
+    if (!product || placing) return;
+    setPlacing(true);
+    try {
+      if (projectId) { router.push(`/canvas?projectId=${encodeURIComponent(projectId)}&place=${encodeURIComponent(product.id)}`); return; }
+      const me = await getCurrentUser().catch(() => null);
+      if (!me?.success) {
+        const back = `/marketplace/${product.id}`;
+        rememberAfterAuth(back);
+        router.push(`/authpage/signup?next=${encodeURIComponent(back)}`);
+        return;
+      }
+      const latest = (await listProjects(1).catch(() => []))[0];
+      router.push(latest ? `/canvas?projectId=${encodeURIComponent(latest.id)}&place=${encodeURIComponent(product.id)}` : newProjectHref(product.title));
+    } finally { setPlacing(false); }
+  }, [product, placing, projectId, router]);
 
   const dims = variant && variant.width_cm != null
     ? `${num(Math.round(Number(variant.width_cm)))} × ${num(Math.round(Number(variant.depth_cm ?? 0)))} × ${num(Math.round(Number(variant.height_cm ?? 0)))} cm`
@@ -389,6 +416,11 @@ function ProductDetailInner() {
                     {v.icon}{v.l}
                   </button>
                 ))}
+                {customModelUrl && (
+                  <span className="ms-auto">
+                    <ViewInAR glbUrl={customModelUrl} title={product.title} sizeCm={sizeCm} arabic={isArabic} />
+                  </span>
+                )}
                 {view === "3d" && (
                   <span className="text-[11px] text-[#8E9493]">
                     {catalogItem ? `${catalogItem.name} · ${num(catalogItem.size.w)}×${num(catalogItem.size.d)}×${num(catalogItem.size.h)} cm` : "Drag to rotate · Scroll to zoom"}
@@ -544,14 +576,11 @@ function ProductDetailInner() {
                 </span>
               </div>
 
-              {projectId && (
+              {has3d && (
                 <button
-                  onClick={() =>
-                    router.push(
-                      `/canvas?project=${projectId}${product.canvas_model_id ? `&place=${encodeURIComponent(product.canvas_model_id)}` : ""}`,
-                    )
-                  }
-                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[#87DDD7] bg-[#F3FEFD] text-start hover:bg-[#e9fbfa] transition-colors"
+                  onClick={() => void placeInRoom()}
+                  disabled={placing}
+                  className="w-full disabled:opacity-60 flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[#87DDD7] bg-[#F3FEFD] text-start hover:bg-[#e9fbfa] transition-colors"
                 >
                   <span className="text-[12.5px]">
                     <span className="block font-medium text-[#004643]">{t.placeTitle}</span>

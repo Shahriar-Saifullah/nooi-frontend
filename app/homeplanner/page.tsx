@@ -1,6 +1,8 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
+import { useRouter } from "next/navigation";
+import { startPlanner } from "@/lib/startPlanner";
 import Link from "next/link";
 import Image from "next/image";
 import { motion } from "framer-motion";
@@ -22,6 +24,15 @@ function LanguageToggle() {
 export default function HomePlannerPage() {
   const t = useHomePlannerTranslations();
   const { language } = useLanguage();
+  const router = useRouter();
+  const [idea, setIdea] = useState("");
+  const [starting, setStarting] = useState(false);
+  // Signed in → a new planner project named after what they typed; guest → sign up first.
+  const start = async () => {
+    if (starting) return;
+    setStarting(true);
+    try { await startPlanner(router.push, idea); } finally { setStarting(false); }
+  };
 
   const tools = [
     { title: t.tools.tool1.title, desc: t.tools.tool1.desc, icon: <Box className="w-6 h-6 text-[#2563eb]" />,    img: "/assets/blueprint.png" },
@@ -74,9 +85,11 @@ export default function HomePlannerPage() {
               <div className="w-10 h-10 flex items-center justify-center text-[#94a3b8] opacity-60">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2" /><circle cx="9" cy="9" r="2" /><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" /><path d="M16 5h6" /><path d="M19 2v6" /></svg>
               </div>
-              <input type="text" placeholder="" className="w-full h-full bg-transparent outline-none text-[16px] text-[#111d27] placeholder:text-[#94a3b8] font-medium" />
+              <input type="text" value={idea} onChange={e => setIdea(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void start(); }}
+                placeholder={t.hero.promptPlaceholder} aria-label={t.hero.promptPlaceholder}
+                className="w-full h-full bg-transparent outline-none text-[16px] text-[#111d27] placeholder:text-[#94a3b8] font-medium" />
             </div>
-            <button className="h-[52px] px-8 bg-[#004643] text-white rounded-[14px] font-bold text-[15px] hover:bg-[#003330] transition-all flex items-center gap-3 shadow-lg">
+            <button type="button" onClick={() => void start()} disabled={starting} className="h-[52px] disabled:opacity-70 px-8 bg-[#004643] text-white rounded-[14px] font-bold text-[15px] hover:bg-[#003330] transition-all flex items-center gap-3 shadow-lg">
               {t.hero.startDesign}
               <ArrowRight className={`w-4 h-4 opacity-80`} />
             </button>

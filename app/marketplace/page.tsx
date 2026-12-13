@@ -54,6 +54,7 @@ import { rankProducts, type ProductMatch } from "@/lib/matching/products";
 import { ensureShopItems } from "@/lib/furniture/shopCatalog";
 import { recentProjectThumb } from "@/lib/projectThumb";
 
+import { firstPhoto } from "@/lib/listings/photos";
 // ─── Copy ────────────────────────────────────────────────────────────────────
 
 const COPY = {
@@ -65,6 +66,8 @@ const COPY = {
     openDesign: "Open design",
     addSelected: (n: number) => `Add ${n} to cart`,
     selected: (n: number, t: number) => `${n} of ${t} selected`,
+    roomTotal: "Room total incl. 15% VAT",
+    roomDelivery: (d: number) => `Everything arrives in about ${d} days · delivery charged at checkout`,
     noMatches: "No vendor carries this piece yet.",
     closest: "Closest match",
     allFurniture: "All furniture",
@@ -107,6 +110,8 @@ const COPY = {
     openDesign: "فتح التصميم",
     addSelected: (n: number) => `أضف ${n} إلى السلة`,
     selected: (n: number, t: number) => `${n} من ${t} محدد`,
+    roomTotal: "إجمالي الغرفة شامل ضريبة القيمة المضافة 15٪",
+    roomDelivery: (d: number) => `يصل كل شيء خلال نحو ${d} يومًا · تُحتسب رسوم التوصيل عند الدفع`,
     noMatches: "لا يوجد مورد لهذه القطعة بعد.",
     closest: "أقرب بديل",
     allFurniture: "كل الأثاث",
@@ -412,7 +417,7 @@ function MarketplaceInner() {
           title: product.title,
           retailer_name: product.retailer?.name ?? undefined,
           color: variant.color ?? undefined,
-          image: variant.images?.[0],
+          image: firstPhoto(variant.images) ?? undefined,
         },
       });
     },
@@ -469,6 +474,12 @@ function MarketplaceInner() {
   }, [facets, formatPrice, t.anyPrice]);
 
   const matchedCount = roomRows.filter(r => r.match && selected.has(r.group.key)).length;
+  // the selected pieces: total with VAT (prices are before VAT; checkout adds
+  // 15%) and the longest lead time, so the room's delivery date is honest (bug #19)
+  const roomChosen = roomRows.filter(r => r.match && selected.has(r.group.key));
+  const roomSubtotal = roomChosen.reduce((n, r) => n + r.match!.product.from_price * r.group.qty, 0);
+  const roomTotalVat = Math.round(roomSubtotal * 1.15 * 100) / 100;
+  const roomLeadDays = roomChosen.reduce((n, r) => Math.max(n, Number(r.match!.product.lead_time_days) || 0), 0);
   const hasMore = products.length < total;
 
   // ── Render ─────────────────────────────────────────────────────────────────
@@ -553,9 +564,10 @@ function MarketplaceInner() {
                       </button>
 
                       <span className="shrink-0 w-10 h-10 rounded-lg bg-[#F1F4F4] border border-[#E6EBEA] overflow-hidden flex items-center justify-center">
-                        {g.cat?.thumbnail ? (
+                        {(match && firstPhoto(match.product.variants?.[0]?.images, ...(match.product.variants ?? []).map(v => v.images))) || g.cat?.thumbnail ? (
+                          // the matched product's own photo (bug #17), else the library thumbnail
                           // eslint-disable-next-line @next/next/no-img-element
-                          <img src={g.cat.thumbnail} alt="" className="w-full h-full object-contain" />
+                          <img src={(match && firstPhoto(match.product.variants?.[0]?.images, ...(match.product.variants ?? []).map(v => v.images))) || g.cat!.thumbnail!} alt="" className="w-full h-full object-cover" />
                         ) : (
                           <Box size={15} className="text-[#B3B9B9]" strokeWidth={1.25} />
                         )}
@@ -589,13 +601,21 @@ function MarketplaceInner() {
                 })}
               </div>
 
+              {matchedCount > 0 && (
+                <div className="mt-3 flex items-baseline justify-between gap-3 flex-wrap">
+                  <span className="text-[12px] text-[#646968]">{t.roomTotal}</span>
+                  <span className="text-[16px] font-semibold text-[#004643]">{formatPrice(roomTotalVat)}</span>
+                  {roomLeadDays > 0 && <span className="basis-full text-[11.5px] text-[#8E9493]">{t.roomDelivery(roomLeadDays)}</span>}
+                </div>
+              )}
+
               <div className="mt-4 flex items-center justify-between gap-3 flex-wrap">
                 <span className="text-[11.5px] text-[#646968]">
                   {t.selected(matchedCount, roomRows.length)}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => router.push(`/canvas?project=${projectId}`)}
+                    onClick={() => router.push(`/canvas?projectId=${projectId}`)}
                     className="flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-[#D5DBDA] bg-white text-[12.5px] font-medium text-[#004643] transition-colors hover:bg-[#F1F4F4]"
                   >
                     <ArrowLeft size={13} className={isArabic ? "rotate-180" : ""} />

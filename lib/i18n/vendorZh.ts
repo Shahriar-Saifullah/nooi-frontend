@@ -73,7 +73,7 @@ export const VENDOR_ZH: Record<string, string> = {
   // new listing
   "New listing": "新建商品", "Title": "标题", "e.g. Oak coffee table, round": "例如：圆形橡木茶几", "Choose": "请选择",
   "Add variants": "添加规格", "Images & 3D": "图片和 3D", "Review & publish": "检查并发布",
-  "Width": "宽", "Depth": "深", "Height": "高",
+  "Width": "宽", "Yes, these are millimetres": "是的，这是毫米", "The size is correct": "尺寸无误", "Depth": "深", "Height": "高",
   "Width is side to side, depth is front to back. Shoppers place your piece in their rooms at this exact size.": "宽为左右方向，深为前后方向。买家会按此尺寸把商品放进自己的房间。",
   "No returns on this listing.": "此商品不支持退货。",
   "Made-to-order items are built specifically for each shopper and cannot be returned unless faulty.": "按单生产的商品为买家专门制作，除非有质量问题，否则不可退货。",
@@ -87,7 +87,7 @@ export const VENDOR_ZH: Record<string, string> = {
   "Nooi reviews new listings within 1 business day. Once approved, your piece goes on sale in the marketplace.": "Nooi 会在 1 个工作日内审核新商品。通过后即在商城开售。",
   "No returns policy applies.": "适用不退货政策。",
   "This listing will be marked as non-returnable. Shoppers will see this before and after purchase.": "此商品将标记为不可退货，买家在购买前后都会看到。",
-  "Front": "正面", "Back side": "背面", "Left side": "左侧", "Right side": "右侧",
+  "Ready": "已完成", "Being made": "制作中", "Not yet": "尚无", "In queue": "排队中", "Paused": "已暂停", "Nooi makes a 3D model from your photos after approval": "审核通过后，Nooi 会根据您的照片制作 3D 模型", "Nooi is topping up its 3D credits; your model will continue automatically.": "Nooi 正在充值 3D 额度，您的模型会自动继续制作。", "3D": "3D", "Front": "正面", "Back side": "背面", "Left side": "左侧", "Right side": "右侧",
 
   // pricing and options
   "Priced": "计价", "Per piece": "按件", "Per set": "按套", "Per metre of width": "按宽度（每米）", "Per square metre": "按平方米",

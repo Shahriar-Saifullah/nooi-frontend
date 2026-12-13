@@ -5,6 +5,7 @@ import { signInWithGoogle, signIn } from "@/lib/api/auth";
 import Button from "@/components/Button";
 import GoogleIcon from "@/components/GoogleIcon";
 
+import { safeNext, takeAfterAuth } from "@/lib/startPlanner";
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 type FieldErrors = Partial<{
@@ -116,8 +117,9 @@ function SigninPageInner() {
     }
 
     // 1. Explicit destination param overrides default routing
-    const next = searchParams.get("next");
-    if (next && next.startsWith("/") && !next.startsWith("//")) {
+    // (or the page a guest was heading to before signing up — lib/startPlanner)
+    const next = safeNext(searchParams.get("next")) ?? takeAfterAuth();
+    if (next) {
       router.push(next);
       return;
     }

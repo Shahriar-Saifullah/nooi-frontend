@@ -212,9 +212,16 @@ function PayoutsInner() {
             <span className="font-medium text-[#101212]">{nameOf(p.vendor_id)}</span>
             <span className="tabular-nums font-medium">{sar(p.amount)}</span>
             <span><span className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${PAYOUT_STYLE[p.status] ?? ""}`}>{p.status}</span>{p.channel ? <span className="ms-1 text-[10.5px] text-[#8E9493]">{p.channel}</span> : null}</span>
-            <span className="truncate text-[11.5px] text-[#8E9493]">
+            <span className="text-[11.5px] text-[#8E9493]">
               <span className="font-mono">{p.sequence_number}</span>
-              {p.failure_reason ? ` · ${p.failure_reason}` : p.last_error ? ` · ${p.last_error}` : ""}
+              {/* the provider's own reason, in full (client brief bug #9) */}
+              {(p.failure_reason || p.last_error) && (
+                <span className={`mt-0.5 block break-words ${p.failure_reason ? "text-[#812F28]" : "text-[#8A5A00]"}`}>
+                  {p.failure_reason
+                    ? `Not sent: ${p.failure_reason}. The amount is payable again — fix the cause, then send a new payout.`
+                    : `Last attempt: ${p.last_error}. Retry re-sends with the same reference, so it can't pay twice.`}
+                </span>
+              )}
             </span>
             {["creating", "queued", "initiated"].includes(p.status) ? (
               <button onClick={async () => { await refreshPayout(p.id); await load(); }} className="text-[11.5px] text-[#004643] hover:underline">

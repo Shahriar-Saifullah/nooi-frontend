@@ -26,6 +26,7 @@ import { addCartLine, lineConfig, listedWidthCm } from "@/lib/listings/cartLine"
 import { pieceSizeCm } from "@/lib/furniture/size";
 import type { PlacedFurniture } from "@/components/ThreeSceneV2";
 
+import { firstPhoto } from "@/lib/listings/photos";
 // Results per library model (and size), for the life of the page.
 const cache = new Map<string, ProductMatch[]>();
 
@@ -93,7 +94,7 @@ export default function SimilarProducts({
       quantity: 1, max: m.variant.stock_quantity,
       product: {
         title: m.product.title, retailer_name: m.product.retailer?.name ?? undefined,
-        color: m.variant.color ?? undefined, image: m.variant.images?.[0],
+        color: m.variant.color ?? undefined, image: firstPhoto(m.variant.images) ?? undefined,
       },
     });
     setAdded(s => new Set(s).add(m.product.id));
@@ -110,8 +111,9 @@ export default function SimilarProducts({
         <p className="py-1 text-[11px] text-gray-400">No vendor sells anything like this yet.</p>
       )}
       <div className="space-y-2">
-        {matches?.map(m => {
-          const img = m.variant.images?.[0];
+        {/* a match with no real photo is hidden (bug #17) */}
+        {matches?.filter(m => firstPhoto(m.variant.images)).map(m => {
+          const img = firstPhoto(m.variant.images);
           const canSwap = has3d(m.product) && !!onUseInRoom;
           return (
             <div key={m.product.id} className="flex gap-2">

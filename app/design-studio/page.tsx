@@ -1,6 +1,8 @@
 "use client";
 
 import React from "react";
+import { useRouter } from "next/navigation";
+import { startPlanner } from "@/lib/startPlanner";
 import Image from "next/image";
 import Link from "next/link";
 import { motion } from "framer-motion";
@@ -40,6 +42,9 @@ function LanguageToggle() {
 
 export default function DesignStudioPage() {
   const t = useDesignStudioTranslations();
+  const router = useRouter();
+  // Signed in → straight into a new project; guest → sign up first, then back.
+  const open = (e: React.MouseEvent) => { e.preventDefault(); void startPlanner(router.push); };
   const { language } = useLanguage();
 
   const socialIcons = [
@@ -75,7 +80,7 @@ export default function DesignStudioPage() {
           </div>
 
           <div className="flex flex-col sm:flex-row items-center gap-4">
-            <Link href="/authpage/signup" className="bg-[#004643] text-white px-[28px] py-[14px] rounded-full flex items-center gap-[10px] hover:bg-[#003330] transition-all shadow-lg">
+            <Link href="/authpage/signup" onClick={open} className="bg-[#004643] text-white px-[28px] py-[14px] rounded-full flex items-center gap-[10px] hover:bg-[#003330] transition-all shadow-lg">
               <span className="text-[16px] font-medium">{t.hero.openStudio}</span>
               <ArrowSvg />
             </Link>
@@ -269,7 +274,7 @@ export default function DesignStudioPage() {
           <h2 className="text-[48px] sm:text-[64px] font-bold text-white leading-[1.05] mb-6 tracking-tight font-schibsted">{t.cta.heading}</h2>
           <p className="text-[16px] sm:text-[18px] text-white/60 max-w-[480px] mx-auto mb-10 leading-[1.65]">{t.cta.body}</p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-            <Link href="/authpage/signup" className="w-full sm:w-auto bg-[#8bec5c] text-[#142d26] px-9 py-3.5 rounded-full text-[15px] font-bold hover:bg-[#a3f37e] transition-colors">
+            <Link href="/authpage/signup" onClick={open} className="w-full sm:w-auto bg-[#8bec5c] text-[#142d26] px-9 py-3.5 rounded-full text-[15px] font-bold hover:bg-[#a3f37e] transition-colors">
               {t.cta.startTrial} →
             </Link>
             <button className="w-full sm:w-auto bg-white/10 backdrop-blur-md border border-white/20 text-white px-9 py-3.5 rounded-full text-[15px] font-bold hover:bg-white/20 transition-colors">
