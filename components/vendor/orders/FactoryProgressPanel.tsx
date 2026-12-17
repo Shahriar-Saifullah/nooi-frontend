@@ -53,7 +53,7 @@ export default function FactoryProgressPanel({ shipmentId, ready, onHandedOver }
   const saveDate = () => run("date", async () => {
     const r = await setReadyDate(shipmentId, date || null);
     setInfo({ ...info, ready_date: r.ready_date });
-    setMsg(r.ready_date ? "Ready date saved. The customer has been told." : "Ready date cleared.");
+    setMsg(r.ready_date ? tr("Ready date saved. The customer has been told.") : tr("Ready date cleared."));
   });
 
   const addPhotos = (files: FileList | null) => run("photo", async () => {
@@ -61,7 +61,7 @@ export default function FactoryProgressPanel({ shipmentId, ready, onHandedOver }
     for (const f of Array.from(files ?? [])) photos = await uploadProductionPhoto(shipmentId, f);
     const fresh = await getFactoryOrder(shipmentId); // signed links for the new photos
     setInfo({ ...fresh, photos: fresh.photos.length ? fresh.photos : photos });
-    setMsg("Photos added. Nooi can see them.");
+    setMsg(tr("Photos added. Nooi can see them."));
     if (fileRef.current) fileRef.current.value = "";
   });
 
@@ -76,12 +76,20 @@ export default function FactoryProgressPanel({ shipmentId, ready, onHandedOver }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+      {info.terms?.incoterm && (
+        <div style={{ ...box, flexDirection: "row", alignItems: "center", gap: "8px", padding: "10px 14px" }}>
+          <span style={{ fontSize: "12px", color: "#646968" }}>{tr("Handover terms")}</span>
+          <strong style={{ fontSize: "13px", color: "#101212" }}>
+            {info.terms.incoterm}{info.terms.incoterm === "FOB" && info.terms.port ? ` · ${tr(info.terms.port)}` : ""}{info.terms.city ? ` · ${tr("Ships from")} ${info.terms.city}` : ""}
+          </strong>
+        </div>
+      )}
       <div style={box}>
         <div style={{ fontSize: "13px", fontWeight: 600, color: "#101212" }}>{tr("Ready date")}</div>
         <div style={{ display: "flex", gap: "8px" }}>
           <input type="date" min={today()} value={date} onChange={e => setDate(e.target.value)} style={input} aria-label="Ready date" />
           <button type="button" style={{ ...btn, opacity: busy ? 0.6 : 1 }} disabled={!!busy || date === (info.ready_date ?? "")} onClick={saveDate}>
-            {busy === "date" ? "Saving…" : "Save"}
+            {busy === "date" ? tr("Saving…") : tr("Save")}
           </button>
         </div>
         <span style={{ fontSize: "11.5px", color: "#646968" }}>{tr("When the piece will be finished. The customer is told each time it changes.")}</span>
@@ -100,7 +108,7 @@ export default function FactoryProgressPanel({ shipmentId, ready, onHandedOver }
         <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,image/heic" multiple hidden onChange={e => addPhotos(e.target.files)} />
         <button type="button" onClick={() => fileRef.current?.click()} disabled={!!busy}
           style={{ ...btn, background: "#FFFFFF", color: "#004643", border: "1px solid #D5DBDA", alignSelf: "flex-start" }}>
-          {busy === "photo" ? "Uploading…" : "Add photos"}
+          {busy === "photo" ? tr("Uploading…") : tr("Add photos")}
         </button>
         <span style={{ fontSize: "11.5px", color: "#646968" }}>{tr("Photos of the piece being made and before packing. Nooi checks them before collecting it.")}</span>
       </div>
@@ -133,7 +141,7 @@ export default function FactoryProgressPanel({ shipmentId, ready, onHandedOver }
           </div>
           <label style={label}>Note (optional)<textarea rows={2} value={h.note} onChange={e => setH({ ...h, note: e.target.value })} style={{ ...input, resize: "vertical", fontFamily: "inherit" }} /></label>
           <button type="button" style={{ ...btn, opacity: busy ? 0.6 : 1 }} disabled={!!busy} onClick={handOver}>
-            {busy === "handover" ? "Saving…" : "Confirm handover to Nooi"}
+            {busy === "handover" ? tr("Saving…") : tr("Confirm handover to Nooi")}
           </button>
         </div>
       )}

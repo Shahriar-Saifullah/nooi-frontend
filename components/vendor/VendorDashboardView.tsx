@@ -4,7 +4,7 @@ import { Fragment, useEffect, useState, useCallback, useMemo, useRef } from "rea
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import VendorPaymentsPanel from "@/components/vendor/VendorPaymentsPanel";
-import StoreShippingSettings from "@/components/vendor/settings/StoreShippingSettings";
+import StoreShippingSettings, { shippingComplete } from "@/components/vendor/settings/StoreShippingSettings";
 import LegalDocumentsPanel from "@/components/vendor/settings/LegalDocumentsPanel";
 import PayoutAccountForm from "@/components/vendor/settings/PayoutAccountForm";
 import VendorSupportPanel from "@/components/support/SupportCenter";
@@ -32,7 +32,7 @@ import { requestApi } from "@/lib/api/http";
 import { openGlobalSearch } from "@/lib/search/search";
 import { useVendorStore } from "@/lib/store";
 import { createClient } from "@/utils/supabase/client";
-import { tr, useVendorLanguage } from "@/lib/i18n/vendor";
+import { tr, useVendorLanguage, vendorDate, REVIEW_WORKING_DAYS } from "@/lib/i18n/vendor";
 import { saveVendorLanguage } from "@/lib/api/vendorSettings";
 import {
   getVendorOrders,
@@ -225,6 +225,8 @@ export default function VendorDashboardView({
     kind: string;
     /** in the listing's own currency */
     price: string;
+    /** what shoppers pay before VAT, in SAR (from base_price) */
+    sarPrice?: number;
     currency?: Currency;
     /** minimum order quantity */
     moq?: number;
@@ -280,6 +282,8 @@ export default function VendorDashboardView({
     getVendorSettings().then(s => {
       if (!alive) return;
       setVendorCountryCode(s.country_code);
+      // the "Start selling" step 4 ticks itself once shipping details are saved (client D1)
+      if (shippingComplete(s)) setDeliveryRegionsDone(true);
       if (s.fx) { setVendorFx(s.fx); setNlCurrency(s.fx.default_currency); }
       if (Number.isFinite(s.commission_rate)) setCommissionRate(s.commission_rate);
       setNlExtras(prev => (prev === EMPTY_EXTRAS ? extrasForCountry(s.country_code) : prev));
@@ -785,6 +789,7 @@ export default function VendorDashboardView({
             kind: p.specs_json?.kind || "Made to order",
             // shown and edited in the vendor's own currency
             price: String(fromSar(Number(p.base_price) || 0, Number(p.fx_factor) || 1)),
+            sarPrice: Number(p.base_price) || 0,
             currency: currencyOf(p.currency),
             moq: Math.max(1, Number(p.min_order_qty) || 1),
             stock: String(p.specs_json?.stock || "10"),
@@ -1420,7 +1425,7 @@ export default function VendorDashboardView({
       setProducts((prev) => [newProductEntry, ...prev.filter((p) => p.id !== created.id)]);
       setIsNewListingOpen(false);
       setActiveNav("products");
-      showToast("Listing submitted. Nooi reviews new listings within 1 business day.");
+      showToast(tr("Listing submitted. Nooi reviews new listings within {n} working days.").replace("{n}", String(REVIEW_WORKING_DAYS)));
 
       // Align state with backend
       syncVendorListingsAndOrders();
@@ -1949,7 +1954,7 @@ export default function VendorDashboardView({
             // ── Real-time clock ──
             const now = new Date();
             const hour = now.getHours();
-            const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+            const greeting = tr(hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening");
 
             // ════════════════════════════════════════════════════════════════════
             // LOADING SKELETON — shown while API sync is in flight so the correct
@@ -1999,7 +2004,7 @@ export default function VendorDashboardView({
                       {greeting}, {ownerFirstName}
                     </h1>
                     <p style={{ margin: "2px 0 0", color: "#646968", fontSize: "14px" }}>
-                      Here&apos;s what needs you today.
+                      {tr("Here's what needs you today.")}
                     </p>
                   </div>
 
@@ -2060,7 +2065,7 @@ export default function VendorDashboardView({
                       {greeting}, {ownerFirstName}
                     </h1>
                     <p style={{ margin: "2px 0 0", color: "#646968", fontSize: "14px" }}>
-                      Here&apos;s what needs you today.
+                      {tr("Here's what needs you today.")}
                     </p>
                   </div>
 
@@ -2118,14 +2123,7 @@ export default function VendorDashboardView({
                             {tr("Application approved")}
                           </span>
                           <span style={{ fontSize: "12px", color: "#646968" }}>
-                            Approved{" "}
-                            {verifiedAt
-                              ? new Date(verifiedAt).toLocaleDateString("en-GB", {
-                                  day: "numeric",
-                                  month: "short",
-                                  year: "numeric",
-                                })
-                              : "28 Sep 2026"}
+                            {verifiedAt ? `${tr("Approved")} ${vendorDate(verifiedAt)}` : tr("Approved")}
                           </span>
                         </div>
                       </div>
@@ -2152,16 +2150,18 @@ export default function VendorDashboardView({
                         </span>
                         <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
                           <span style={{ fontSize: "14px", fontWeight: 600, color: "#101212" }}>
-                            {tr("Add your bank account")}
+                            {tr(vendorCountryCode === "SA" ? "Add your bank account" : "Add a bank account (SWIFT)")}
                           </span>
                           <span style={{ fontSize: "12px", color: "#646968" }}>
-                            Payouts go to your Saudi bank account (IBAN)
+                            {tr(vendorCountryCode === "SA"
+                              ? "Payouts go to your Saudi bank account (IBAN)"
+                              : "Payouts go to your bank account by international transfer (SWIFT)")}
                           </span>
                         </div>
                         {!stripeConnected && (
                           <button
                             type="button"
-                            onClick={() => setActiveNav("payments")}
+                            onClick={() => { setActiveNav("settings"); setSettingsTab("payout"); }}
                             style={{
                               background: "#FFFFFF",
                               border: "1px solid #D5DBDA",
@@ -2204,8 +2204,8 @@ export default function VendorDashboardView({
                           </span>
                           <span style={{ fontSize: "12px", color: "#646968" }}>
                             {products.length > 0
-                              ? `${products.length} listing${products.length > 1 ? "s" : ""} added`
-                              : "Listings are reviewed within 1 business day"}
+                              ? tr("{n} listings added").replace("{n}", String(products.length))
+                              : tr("Nooi reviews new listings within {n} working days").replace("{n}", String(REVIEW_WORKING_DAYS))}
                           </span>
                         </div>
                         {products.length === 0 ? (
@@ -2250,12 +2250,12 @@ export default function VendorDashboardView({
                         </span>
                         <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
                           <span style={{ fontSize: "14px", fontWeight: 600, color: "#101212" }}>
-                            {tr("Set delivery regions")}
+                            {tr(vendorCountryCode === "SA" ? "Set delivery regions" : "Set Ships from, port and handover terms")}
                           </span>
                           <span style={{ fontSize: "12px", color: "#646968" }}>
-                            {deliveryRegionsDone
-                              ? "Delivery regions set"
-                              : "Choose where you deliver and your lead times"}
+                            {tr(vendorCountryCode === "SA"
+                              ? (deliveryRegionsDone ? "Delivery regions set" : "Choose where you deliver and your lead times")
+                              : (deliveryRegionsDone ? "Shipping details set" : "City, port and FOB or EXW"))}
                           </span>
                         </div>
                         {!deliveryRegionsDone ? (
@@ -2335,8 +2335,7 @@ export default function VendorDashboardView({
                         {tr("Your first listing")}
                       </div>
                       <div style={{ fontSize: "14px", color: "#C3F4F0", lineHeight: 1.5 }}>
-                        Listings with a 3D model get placed in shoppers&apos; rooms. Add one with photos, price
-                        and lead time; Nooi reviews it within 1 business day.
+                        {tr("Listings with a 3D model get placed in shoppers' rooms. Add one with photos, price and lead time; Nooi reviews it within {n} working days.").replace("{n}", String(REVIEW_WORKING_DAYS))}
                       </div>
                       <button
                         type="button"
@@ -2431,7 +2430,7 @@ export default function VendorDashboardView({
                     <h1 style={{ fontSize: "24px", fontWeight: 600, margin: 0, color: "#101212" }}>
                       {greeting}, {ownerFirstName}
                     </h1>
-                    <p style={{ margin: "2px 0 0", color: "#646968", fontSize: "14px" }}>Here&apos;s what needs you today.</p>
+                    <p style={{ margin: "2px 0 0", color: "#646968", fontSize: "14px" }}>{tr("Here's what needs you today.")}</p>
                   </div>
                   <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                     <span style={{ display: "flex", alignItems: "center", gap: "6px", border: "1px solid #D5DBDA", background: "#FFFFFF", borderRadius: "8px", padding: "7px 12px", fontSize: "13px", color: "#343837" }}>
@@ -2930,11 +2929,11 @@ export default function VendorDashboardView({
 
             const relativeTime = (d: Date) => {
               const s = Math.floor((Date.now() - d.getTime()) / 1000);
-              if (s < 10)    return "Just now";
-              if (s < 60)    return `${s}s ago`;
-              if (s < 3600)  return `${Math.floor(s / 60)}m ago`;
-              if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-              return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+              if (s < 10)    return tr("Just now");
+              if (s < 60)    return tr("{n}s ago").replace("{n}", String(s));
+              if (s < 3600)  return tr("{n}m ago").replace("{n}", String(Math.floor(s / 60)));
+              if (s < 86400) return tr("{n}h ago").replace("{n}", String(Math.floor(s / 3600)));
+              return vendorDate(d, { year: false });
             };
 
             const StatusBadge = ({ status }: { status: string }) => {
@@ -2999,17 +2998,17 @@ export default function VendorDashboardView({
                   />
                   <select aria-label="Category" value={prodCatFilter} onChange={(e) => setProdCatFilter(e.target.value)}
                     style={{ padding: "8px 12px", border: "1px solid #D5DBDA", borderRadius: "8px", fontSize: "13px", background: "#FFFFFF", color: "#343837", outline: "none", cursor: "pointer" }}>
-                    <option>{tr("All categories")}</option>
-                    {[...new Set(products.map(p => p.cat))].sort().map(c => <option key={c}>{c}</option>)}
+                    <option value="All categories">{tr("All categories")}</option>
+                    {[...new Set(products.map(p => p.cat))].sort().map(c => <option key={c} value={c}>{tr(c)}</option>)}
                   </select>
                   <select aria-label="Type" value={prodTypeFilter} onChange={(e) => setProdTypeFilter(e.target.value)}
                     style={{ padding: "8px 12px", border: "1px solid #D5DBDA", borderRadius: "8px", fontSize: "13px", background: "#FFFFFF", color: "#343837", outline: "none", cursor: "pointer" }}>
-                    <option>{tr("All types")}</option>
-                    <option>{tr("Made to order")}</option><option>{tr("In stock")}</option><option>{tr("Custom size")}</option>
+                    <option value="All types">{tr("All types")}</option>
+                    <option value="Made to order">{tr("Made to order")}</option><option value="In stock">{tr("In stock")}</option><option value="Custom size">{tr("Custom size")}</option>
                   </select>
                   <select aria-label="Sort"
                     style={{ padding: "8px 12px", border: "1px solid #D5DBDA", borderRadius: "8px", fontSize: "13px", background: "#FFFFFF", color: "#343837", outline: "none", cursor: "pointer" }}>
-                    <option>{tr("Recently updated")}</option>
+                    <option value="Recently updated">{tr("Recently updated")}</option>
                   </select>
                 </div>
 
@@ -3135,17 +3134,17 @@ export default function VendorDashboardView({
                         </div>
 
                         {/* Category column */}
-                        <span style={{ flex: "0 0 110px", fontSize: "13px", color: "#4B4F4F", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.cat}</span>
+                        <span style={{ flex: "0 0 110px", fontSize: "13px", color: "#4B4F4F", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tr(p.cat)}</span>
 
                         {/* Type column */}
-                        <span style={{ flex: "0 0 110px", fontSize: "13px", color: "#4B4F4F", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.kind}</span>
+                        <span style={{ flex: "0 0 110px", fontSize: "13px", color: "#4B4F4F", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tr(p.kind)}</span>
 
                         {/* Status, with why and how long */}
                         <div style={{ flex: "0 0 140px", display: "flex", flexDirection: "column", gap: "2px" }}>
                           <StatusBadge status={p.status} />
                           {p.status === "pending_review" && (
                             <span style={{ fontSize: "11px", color: "#8E9493" }}>
-                              {p.submittedAt ? `Sent ${p.submittedAt.toLocaleDateString(undefined, { day: "numeric", month: "short" })} · ` : ""}usually 2 working days
+                              {p.submittedAt ? `${tr("Sent")} ${vendorDate(p.submittedAt, { year: false })} · ` : ""}{tr("usually {n} working days").replace("{n}", String(REVIEW_WORKING_DAYS))}
                             </span>
                           )}
                           {(p.status === "changes_requested" || p.status === "deactivated") && p.reviewNote && (
@@ -3158,12 +3157,17 @@ export default function VendorDashboardView({
                           <span style={{ fontSize: "13px", fontWeight: 600, color: "#101212" }}>
                             {p.price ? formatVendorMoney(Number(p.price), p.currency) : "—"}
                           </span>
+                          {p.price && p.currency && p.currency !== "SAR" && p.sarPrice ? (
+                            <span title={tr("What shoppers pay before VAT, at Nooi's exchange rate")} style={{ fontSize: "11px", color: "#8E9493" }}>
+                              ≈ {formatVendorMoney(p.sarPrice, "SAR")}
+                            </span>
+                          ) : null}
                           {p.price && commissionRate !== null && (
                             <span title={`After Nooi's ${commissionRate}% commission`} style={{ fontSize: "11px", color: "#28603A" }}>
-                              net {formatVendorMoney(netOfCommission(Number(p.price), commissionRate), p.currency)}
+                              {tr("net")} {formatVendorMoney(netOfCommission(Number(p.price), commissionRate), p.currency)}
                             </span>
                           )}
-                          {(p.moq ?? 1) > 1 && <span style={{ fontSize: "11px", color: "#8E9493" }}>min. order {p.moq}</span>}
+                          {(p.moq ?? 1) > 1 && <span style={{ fontSize: "11px", color: "#8E9493" }}>{tr("min. order {n}").replace("{n}", String(p.moq))}</span>}
                         </div>
 
                         {/* 3D model */}
@@ -3179,8 +3183,8 @@ export default function VendorDashboardView({
                         {/* Lead time */}
                         <span style={{ flex: "0 0 90px", fontSize: "13px", color: "#4B4F4F" }}>
                           {p.kind === "In stock"
-                            ? (p.stock ? `${p.stock} units` : "—")
-                            : (p.stock ? `${p.stock} weeks` : "—")}
+                            ? (p.stock ? tr("{n} units").replace("{n}", p.stock) : "—")
+                            : (p.stock ? tr("{n} weeks").replace("{n}", p.stock) : "—")}
                         </span>
 
                         {/* Updated */}
@@ -3382,7 +3386,12 @@ export default function VendorDashboardView({
 
                   {/* Country, fulfilment type and how goods leave you — by country (components/vendor/settings) */}
                   <div style={{ borderTop: "1px solid #F1F4F4", paddingTop: "14px" }}>
-                    <StoreShippingSettings fulfillmentLabel={String(fulfillmentType)} />
+                    <StoreShippingSettings fulfillmentLabel={String(fulfillmentType)}
+                      onSaved={(complete) => {
+                        if (!complete) return;
+                        setDeliveryRegionsDone(true);
+                        try { localStorage.setItem("nooi-vendor-delivery-done", "true"); } catch { /* private mode */ }
+                      }} />
                   </div>
                 </div>
               )}
@@ -3589,6 +3598,16 @@ export default function VendorDashboardView({
               {/* STEP 0: Create listing */}
               {nlStep === 0 && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+                  {/* a factory outside Saudi Arabia needs its shipping terms before going live (D5) */}
+                  {vendorCountryCode !== "SA" && !deliveryRegionsDone && (
+                    <div style={{ background: "#FFFBF2", border: "1px solid #F7DFAD", borderRadius: "8px", padding: "10px 12px", fontSize: "12.5px", color: "#563D00", display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+                      <span style={{ flex: "1 1 220px" }}>{tr("Set Ships from, port and handover terms (FOB or EXW) first: Nooi can't put your listings live without them.")}</span>
+                      <button type="button" onClick={() => { setIsNewListingOpen(false); setActiveNav("settings"); setSettingsTab("profile"); }}
+                        style={{ background: "#004643", color: "#FFFFFF", border: "none", borderRadius: "6px", padding: "6px 10px", fontSize: "12px", cursor: "pointer" }}>
+                        {tr("Open Store profile")}
+                      </button>
+                    </div>
+                  )}
                   <label
                     style={{
                       display: "flex",
@@ -4620,7 +4639,7 @@ export default function VendorDashboardView({
                   </div>
 
                   <div style={{ fontSize: "13px", color: "#28603A", lineHeight: 1.5, background: "#E7FBEB", padding: "10px 14px", borderRadius: "8px", border: "1px solid #B7ECC8" }}>
-                    {tr("Nooi reviews new listings within 1 business day. Once approved, your piece goes on sale in the marketplace.")}
+                    {tr("Nooi reviews new listings within {n} working days. Once approved, your piece goes on sale in the marketplace.").replace("{n}", String(REVIEW_WORKING_DAYS))}
                   </div>
 
                   {/* Repeat no-returns notice on confirm step so vendor sees it before publishing */}
@@ -5005,12 +5024,12 @@ export default function VendorDashboardView({
                 {/* Key details */}
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
                   {[
-                    { label: "Price", value: prod.price ? formatVendorMoney(Number(prod.price), prod.currency) : "—" },
-                    ...(commissionRate !== null && prod.price ? [{ label: `You receive (after ${commissionRate}%)`, value: formatVendorMoney(netOfCommission(Number(prod.price), commissionRate), prod.currency) }] : []),
-                    ...((prod.moq ?? 1) > 1 ? [{ label: "Minimum order", value: `${prod.moq} pieces` }] : []),
-                    { label: "Type", value: prod.kind },
-                    { label: prod.kind === "In stock" ? "Stock" : "Lead time", value: prod.stock ? (prod.kind === "In stock" ? `${prod.stock} units` : `${prod.stock} weeks`) : "—" },
-                    { label: "Category", value: prod.cat },
+                    { label: "Price", value: prod.price ? formatVendorMoney(Number(prod.price), prod.currency) + (prod.currency && prod.currency !== "SAR" && prod.sarPrice ? ` (≈ ${formatVendorMoney(prod.sarPrice, "SAR")})` : "") : "—" },
+                    ...(commissionRate !== null && prod.price ? [{ label: "You receive (after commission)", value: `${formatVendorMoney(netOfCommission(Number(prod.price), commissionRate), prod.currency)} (${commissionRate}%)` }] : []),
+                    ...((prod.moq ?? 1) > 1 ? [{ label: "Minimum order", value: tr("{n} pieces").replace("{n}", String(prod.moq)) }] : []),
+                    { label: "Type", value: tr(prod.kind) },
+                    { label: prod.kind === "In stock" ? "Stock" : "Lead time", value: prod.stock ? (prod.kind === "In stock" ? tr("{n} units").replace("{n}", prod.stock) : tr("{n} weeks").replace("{n}", prod.stock)) : "—" },
+                    { label: "Category", value: tr(prod.cat) },
                   ].map(({ label, value }) => (
                     <div key={label} style={{ background: "#FBFCFC", border: "1px solid #EAEDEC", borderRadius: "8px", padding: "12px 14px" }}>
                       <div style={{ fontSize: "11px", color: "#8E9493", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "4px" }}>{tr(label)}</div>

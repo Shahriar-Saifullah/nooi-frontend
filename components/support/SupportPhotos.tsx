@@ -11,11 +11,14 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ImagePlus, X, ImageOff } from "lucide-react";
 import { MAX_SUPPORT_PHOTOS, MAX_SUPPORT_PHOTO_BYTES, type SupportAttachment } from "@/lib/api/support";
 
+import { useT } from "@/lib/i18n/textContext";
+
 const OK_TYPES = /^image\/(jpeg|png|webp)$/;
 
 export function PhotoPicker({
   photos, onChange, disabled = false,
 }: { photos: File[]; onChange: (files: File[]) => void; disabled?: boolean }) {
+  const T = useT();
   const input = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,7 +63,7 @@ export function PhotoPicker({
       {photos.length < MAX_SUPPORT_PHOTOS && (
         <button type="button" disabled={disabled} onClick={() => input.current?.click()}
           className="flex items-center gap-1.5 text-[12.5px] font-medium text-[#004643] hover:underline disabled:opacity-50">
-          <ImagePlus size={14} /> {photos.length ? "Add more photos" : "Add photos"}
+          <ImagePlus size={14} /> {photos.length ? T("Add more photos") : T("Add photos")}
           <span className="font-normal text-[#8E9493]">(up to {MAX_SUPPORT_PHOTOS})</span>
         </button>
       )}
@@ -70,12 +73,13 @@ export function PhotoPicker({
 }
 
 export function MessagePhotos({ attachments }: { attachments?: SupportAttachment[] }) {
+  const T = useT();
   if (!attachments?.length) return null;
   return (
     <div className="mt-2 flex flex-wrap gap-2">
       {attachments.map(a => a.url ? (
         <a key={a.path} href={a.url} target="_blank" rel="noopener noreferrer"
-          className="block h-24 w-24 overflow-hidden rounded-lg border border-black/10 bg-white" title="Open full size">
+          className="block h-24 w-24 overflow-hidden rounded-lg border border-black/10 bg-white" title={T("Open full size")}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={a.url} alt={a.name} loading="lazy" className="h-full w-full object-cover" />
         </a>

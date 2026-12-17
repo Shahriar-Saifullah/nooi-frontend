@@ -47,3 +47,18 @@ export function useVendorLanguage() {
   useEffect(() => { void useVendorLanguageStore.persist.rehydrate(); }, []);
   return { lang, setLang };
 }
+
+/** A date in the vendor's language, one format everywhere: "28 Nov 2026" / "2026年11月28日". */
+export function vendorDate(d: Date | string | number | null | undefined, opts: { year?: boolean } = {}): string {
+  if (d == null || d === "") return "";
+  const t = new Date(d);
+  if (Number.isNaN(t.getTime())) return "";
+  const withYear = opts.year !== false;
+  if (useVendorLanguageStore.getState().lang === "zh") {
+    return `${withYear ? `${t.getFullYear()}年` : ""}${t.getMonth() + 1}月${t.getDate()}日`;
+  }
+  return t.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(withYear ? { year: "numeric" } : {}) });
+}
+
+/** How long Nooi takes to review a listing: quoted the same everywhere. */
+export const REVIEW_WORKING_DAYS = 2;

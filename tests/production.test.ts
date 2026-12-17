@@ -44,14 +44,16 @@ test("a base cabinet: carcass from the design's size, built by the rules", () =>
   assert.ok(part(k, "R1-01-RF") && part(k, "R1-01-RB"));  // rails, not a full top
   const back = part(k, "R1-01-BK");
   assert.deepEqual([back.length, back.width, back.thickness], [788, 578, 8]);   // in 8 mm grooves
-  // three drawer fronts filling 800 mm with 3 mm gaps, full overlay
+  // three drawer fronts filling 800 mm with 3 mm gaps, full overlay; painted, so not banded (K2)
   const df = k.parts.filter(p => p.id.startsWith("R1-01-DF"));
   assert.equal(df.length, 3);
-  assert.ok(df.every(p => p.edges.L1 === "F" && p.edges.W2 === "F"));
+  assert.ok(df.every(p => !p.edges.L1 && !p.edges.W2 && p.cutLength === p.length));
   const total = df.reduce((a, p) => a + Math.min(p.length, p.width), 0) + 3 * DEFAULT_RULES.frontGap;
   assert.ok(Math.abs(total - 800) < 0.5, `fronts + gaps = ${total}`);
   assert.equal(part(k, "R1-01-DF1").length, 597);
-  assert.ok(k.hardware.some(h => h.item.includes("runner") && h.item.includes("550 mm") && h.qty === 3));
+  // metal-side drawer boxes, 550 mm, with their cut bottoms and backs (K3)
+  assert.ok(k.hardware.some(h => h.item.includes("drawer box") && h.item.includes("550 mm") && h.perCabinet["R1-01"] >= 1));
+  assert.equal(k.parts.filter(p => /^R1-01-D[BK]\d$/.test(p.id)).length, 6);
 });
 
 test("nailed backs: sides shorten, the back covers the whole box", () => {
@@ -102,9 +104,11 @@ test("plinths stop at a freestanding fridge", () => {
   assert.deepEqual(pl.map(p => p.length), [600, 600]);
 });
 
-test("banding totals add 10 %", () => {
-  const k = kitchenParts(oneRun([mod("base-door", 0.6)]), DEFAULT_RULES);
-  const b = bandingTotals(k.parts, DEFAULT_RULES);
+test("banding totals add 10 %; painted fronts have none, veneer fronts do", () => {
+  const painted = kitchenParts(oneRun([mod("base-door", 0.6)]), DEFAULT_RULES);
+  assert.equal(bandingTotals(painted.parts, DEFAULT_RULES).length, 1);
+  const veneer = kitchenParts({ ...oneRun([mod("base-door", 0.6)]), style: { ...DEFAULT_KITCHEN_STYLE, front: "wood-oak" } }, DEFAULT_RULES);
+  const b = bandingTotals(veneer.parts, DEFAULT_RULES);
   assert.equal(b.length, 2);
   assert.ok(b.every(x => x.metres > 0));
 });
@@ -133,7 +137,7 @@ test("the sample L-kitchen: corner clashes are reported, the pack has every file
   assert.deepEqual(ln.sort(), ["README.txt", "drawings/elevation-R1.dxf", "drawings/elevation-R2.dxf", "drawings/plan.dxf", "order-S-1.pdf", "order-S-1.xlsx", "order.json"].sort());
   const json = JSON.parse(lite.files.find(f => f.name === "order.json")!.data as string);
   assert.equal(json.parts, false);
-  assert.match(json.factory_details.fillers, /corner filler/);
+  assert.match(json.factory_details.fillers, /Corner: R2-FL1 52 mm/);
   assert.match(json.factory_details.hinges, /concealed hinge/);
   const pdf = pack.files.find(f => f.name.endsWith(".pdf"))!.data as Uint8Array;
   assert.equal(new TextDecoder().decode(pdf.slice(0, 5)), "%PDF-");
@@ -168,7 +172,7 @@ test("corner fillers: a run that stops short of another run's fronts gets a fill
   assert.deepEqual(fills.get("R2"), { end: { gap: 52, against: "R1" } });
   assert.equal(fills.get("R1"), undefined);
   const k = kitchenParts(input, DEFAULT_RULES);
-  const fl = k.cabinets.filter(c => c.type === "filler");
+  const fl = k.cabinets.filter(c => c.kind === "filler");
   assert.equal(fl.length, 1);
   assert.equal(fl[0].width, 52);
   const p = part(k, `${fl[0].code}-P`);

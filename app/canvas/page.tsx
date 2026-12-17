@@ -79,13 +79,14 @@ import KitchenPanel from "@/components/KitchenPanel";
 import type { KitchenSelection } from "@/components/KitchenLayer";
 import { DEFAULT_KITCHEN_STYLE } from "@/lib/kitchen/materials";
 import {
-  addModuleAt, changeRun, frameOf, newModule, runEdits, runProblem,
-  type KitchenData, type KitchenRun, type ModuleKind,
+  addModuleAt, changeRun, frameOf, hobProblems, newModule, runEdits, runProblem,
+  type HobProblem, type KitchenData, type KitchenRun, type ModuleKind,
 } from "@/lib/kitchen/model";
 import { WINDOW_STYLES, FRAME_FINISHES, DEFAULT_WINDOW_STYLE, DEFAULT_FRAME, type WindowStyle, type FrameFinish } from "@/lib/walls/windowStyles";
 import { rowSpots, gridSpots, aroundSpots, spotProblem, type Spot } from "@/lib/placement/array";
 import { roomPolygonScene } from "@/lib/export/furnitureSheet";
 import { fitsInRoom as fitsInRoomBox } from "@/lib/listings/size";
+import type { BlockedFront } from "@/lib/production/corners";
 import {
   openingKey, openingSpan, placeOpening, wallIndexOf, openingsAfterWallDelete,
   type PlanOpening, type OpeningType,
@@ -284,7 +285,7 @@ export default function CanvasPage() {
             .filter((e): e is readonly [string, PanelSpec] => !!e[1])));
           const savedKitchen = (p.room_data as any)?.kitchen as KitchenData | undefined;
           if (savedKitchen && Array.isArray(savedKitchen.runs)) {
-            setKitchen({ runs: savedKitchen.runs, style: { ...DEFAULT_KITCHEN_STYLE, ...(savedKitchen.style ?? {}) } });
+            setKitchen({ runs: savedKitchen.runs, style: { ...DEFAULT_KITCHEN_STYLE, ...(savedKitchen.style ?? {}) }, ...(savedKitchen.production ? { production: savedKitchen.production } : {}) });
           }
           kitchenLoaded.current = true;
           setProjectReady(true);
@@ -1768,6 +1769,53 @@ export default function CanvasPage() {
   };
   const kitchenFits = (r: KitchenRun) => runProblem({ run: r, ...kitchenCtx, runs: kitchen.runs }) === null;
 
+  // Corner conflicts (lib/production/corners): units whose doors or drawers
+  // can't open because the other run stands in front of them. Shown live in
+  // the kitchen panel; the order pack refuses until they are fixed (K1).
+  const [kitchenCorners, setKitchenCorners] = useState<BlockedFront[]>([]);
+  // hob clearances (K8): checked with the same code the order pack uses
+  const [kitchenHob, setKitchenHob] = useState<HobProblem[]>([]);
+  const [kitchenFinishing, setKitchenFinishing] = useState<{ endPanels: number; fillers: number } | undefined>(undefined);
+  useEffect(() => {
+    if (!kitchenEdit || !kitchen.runs.length) return;
+    let alive = true;
+    Promise.all([import("@/lib/production/placement"), import("@/lib/production/corners"), import("@/lib/production/ends"), import("@/lib/production/parts"), import("@/lib/production/rules")])
+      .then(([{ placeKitchen }, { blockedFronts }, { runEnds }, { kitchenParts }, { rulesById }]) => {
+        if (!alive) return;
+        const input = placeKitchen({ kitchen, walls: kitchenCtx.walls, size: openingPlanSize, openings, order: { orderNo: "", client: "", project: "", date: "" } });
+        setKitchenCorners(blockedFronts(input));
+        const ends = runEnds(input);
+        setKitchenHob(hobProblems(input.runs, (ri, i) => `${input.runs[ri].code}-${String(i + 1).padStart(2, "0")}`,
+          (ri, end) => ends.get(input.runs[ri].code)?.[end].kind === "wall"));
+        // end panels and fillers for the estimate, counted as the pack counts them (K7)
+        try {
+          const fin = kitchenParts(input, rulesById(input.production?.rules)).finishing;
+          setKitchenFinishing({ endPanels: fin.filter(f => f.kind === "end panel" || f.kind === "finished side").length, fillers: fin.filter(f => f.kind === "wall filler" || f.kind === "corner filler").length });
+        } catch { setKitchenFinishing(undefined); }
+      })
+      .catch(() => undefined);
+    return () => { alive = false; };
+    // kitchenCtx is rebuilt every render from these
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kitchenEdit, kitchen, rfWalls, openings, openingPlanSize]);
+  const fixKitchenCorner = (b: BlockedFront, on: boolean) => {
+    const run = kitchen.runs.find(r => r.modules.some(m => m.id === b.moduleId));
+    const f = run ? frameOf(run, kitchenCtx.walls, openingPlanSize) : null;
+    if (!run || !f) return;
+    const i = run.modules.findIndex(m => m.id === b.moduleId);
+    let base: KitchenRun = run;
+    if (on && !b.blind && b.widenTo) {
+      // too narrow for a door beside the covered part: a wider door cabinet first
+      const wider = runEdits.width(runEdits.replace(run, i, "base-door"), i, b.widenTo / 1000, f.dir, kitchenFits);
+      if (!wider) { noRoomToast(`There isn't room to widen ${b.code} — move ${b.against} away from the corner instead.`); return; }
+      base = wider;
+    }
+    const marked: KitchenRun = { ...base, modules: base.modules.map((m, k) => (k === i ? { ...m, blindCorner: on || undefined } : m)) };
+    const res = changeRun(kitchen, run.id, () => marked, kitchenCtx);
+    if ("error" in res) { noRoomToast(res.error); return; }
+    setKitchen(k => ({ ...k, runs: res.runs }));
+  };
+
   useEffect(() => {
     if (!kitchenEdit || viewMode !== "3d") return;
     const onKey = (e: KeyboardEvent) => {
@@ -2867,6 +2915,11 @@ export default function CanvasPage() {
                   onRemoveRun={() => editKitchenRun(() => null, () => null)}
                   onClose={toggleKitchen}
                   onFactoryPack={downloadFactoryPack}
+                  corners={kitchen.runs.length ? kitchenCorners : []}
+                  hobProblems={kitchen.runs.length ? kitchenHob : []}
+                  finishing={kitchenFinishing}
+                  onProduction={o => setKitchen(k => ({ ...k, production: o }))}
+                  onFixCorner={fixKitchenCorner}
                 />
               )}
               {editOpenings && (

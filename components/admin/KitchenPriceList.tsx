@@ -115,6 +115,8 @@ export default function KitchenPriceListCard() {
 
       <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
         <Num label="Delivery & installation" suffix="% of total" value={p.install_percent} disabled={ro} onChange={n => setP({ ...p, install_percent: n })} />
+        <Num label="End panel or finished side" suffix="SAR each" value={p.end_panel_unit} disabled={ro} onChange={n => setP({ ...p, end_panel_unit: n })} />
+        <Num label="Filler (corner or wall)" suffix="SAR each" value={p.filler_unit} disabled={ro} onChange={n => setP({ ...p, filler_unit: n })} />
       </div>
 
       {!ro && (

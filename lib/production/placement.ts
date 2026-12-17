@@ -13,6 +13,12 @@
 import { wallLine, wallIndexOf, openingSpan, type PlanOpening, type PlanSize, type PlanWallLike } from "@/lib/walls/openings";
 import { frameOf, runWallIndex, upperVisible, windowSpans, type KitchenData, type KitchenModule } from "@/lib/kitchen/model";
 import type { KitchenStyle } from "@/lib/kitchen/materials";
+import { cleanFactoryOptions, type FactoryOptions } from "./options";
+import { DEFAULT_CEILING_M } from "@/lib/walls/heights";
+
+/** Window sill and opening head heights as the 3D view draws them (ThreeSceneV2), mm. Measured on site. */
+export const WINDOW_SILL = 900;
+export const OPENING_HEAD = 2100;
 
 export interface OrderInfo {
   orderNo: string;
@@ -53,8 +59,13 @@ export interface KitchenOrderInput {
   runs: PlacedRun[];
   plan: {
     walls: PlanRect[];
-    openings: (PlanRect & { type: "door" | "window" })[];
+    /** sill and head in mm above the floor, from the design (to measure on site) */
+    openings: (PlanRect & { type: "door" | "window"; sill?: number; head?: number })[];
+    /** floor to ceiling, mm */
+    ceiling?: number;
   };
+  /** what Nooi staff set for the factory; defaults when absent */
+  production?: FactoryOptions;
 }
 
 /** World (x, z) of a point in a run's own frame (x along from its left end, z out from the wall), metres. */
@@ -71,6 +82,8 @@ export function placeKitchen(args: {
   size: PlanSize;
   openings: PlanOpening[];
   order: OrderInfo;
+  /** floor to ceiling, metres (the planner's default when not given) */
+  ceiling?: number;
 }): KitchenOrderInput {
   const { kitchen, walls, size, openings } = args;
   const runs: PlacedRun[] = [];
@@ -92,6 +105,7 @@ export function placeKitchen(args: {
   return {
     order: args.order,
     style: kitchen.style,
+    production: cleanFactoryOptions(kitchen.production, kitchen.style.countertop),
     runs,
     plan: {
       walls: lines.map(l => rect(l.horiz, l.a0 - l.t / 2, l.a1 + l.t / 2, l.c - l.t / 2, l.c + l.t / 2)),
@@ -100,8 +114,10 @@ export function placeKitchen(args: {
         const l = lines[wi];
         if (!l) return [];
         const { centre, half } = openingSpan(op, size);
-        return [{ type: op.type, ...rect(l.horiz, centre - half, centre + half, l.c - l.t / 2, l.c + l.t / 2) }];
+        const sill = op.type === "door" ? 0 : op.style === "full-height" ? 40 : WINDOW_SILL;
+        return [{ type: op.type, ...rect(l.horiz, centre - half, centre + half, l.c - l.t / 2, l.c + l.t / 2), sill, head: OPENING_HEAD }];
       }),
+      ceiling: Math.round((args.ceiling ?? DEFAULT_CEILING_M) * 1000),
     },
   };
 }

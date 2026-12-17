@@ -29,8 +29,8 @@ export default function PriceChangeField({ productId, price, currency = "SAR", o
         body: JSON.stringify({ action: "edit", id: productId, price: next }),
       });
       const j = await res.json();
-      if (!j.success) throw new Error(j.error || "Could not change the price.");
-      setMsg({ ok: true, text: j.message || "Saved" });
+      if (!j.success) throw new Error(j.error || tr("Could not change the price."));
+      setMsg({ ok: true, text: j.message || tr("Saved") });
       onChanged(next);
     } catch (e) { setMsg({ ok: false, text: e instanceof Error ? e.message : "Could not change the price." }); }
     setBusy(false);

@@ -12,16 +12,17 @@
 import { MODULES, PLINTH, CARCASS, UPPER_BOTTOM, TALL_TOP } from "@/lib/kitchen/model";
 import { runToWorld, type KitchenOrderInput, type PlacedRun } from "./placement";
 import type { Cabinet, KitchenParts, Part } from "./parts";
+import { openingRows, roomSize, services, SERVICE_TAG } from "./site";
 
 export type Layer =
   | "WALLS" | "DOORS" | "WINDOWS" | "CABINETS" | "UPPERS" | "TALL" | "WORKTOP" | "CUTOUTS"
-  | "FRONTS" | "HANDLES" | "PLINTH" | "APPLIANCES" | "DIMS" | "TEXT" | "PARTS" | "BANDING" | "BORDER";
+  | "FRONTS" | "HANDLES" | "PLINTH" | "APPLIANCES" | "DIMS" | "TEXT" | "PARTS" | "BANDING" | "BORDER" | "SERVICES";
 
 /** Colours (AutoCAD index) and dashed or not, per layer. */
 export const LAYERS: Record<Layer, { color: number; dashed?: boolean }> = {
   WALLS: { color: 8 }, DOORS: { color: 30 }, WINDOWS: { color: 4 }, CABINETS: { color: 7 }, UPPERS: { color: 5, dashed: true },
   TALL: { color: 7 }, WORKTOP: { color: 3 }, CUTOUTS: { color: 1, dashed: true }, FRONTS: { color: 7 }, HANDLES: { color: 9 },
-  PLINTH: { color: 8 }, APPLIANCES: { color: 6 }, DIMS: { color: 2 }, TEXT: { color: 7 }, PARTS: { color: 7 }, BANDING: { color: 1 }, BORDER: { color: 8 },
+  PLINTH: { color: 8 }, APPLIANCES: { color: 6 }, DIMS: { color: 2 }, TEXT: { color: 7 }, PARTS: { color: 7 }, BANDING: { color: 1 }, BORDER: { color: 8 }, SERVICES: { color: 210 },
 };
 
 export type P2 = [number, number];
@@ -122,8 +123,8 @@ export function planDrawing(input: KitchenOrderInput, k: KitchenParts): Drawing 
         ents.push(footprint(r, cx - c.width / 2, cx + c.width / 2, z0, z1, "CUTOUTS"));
       }
     }
-    // the run's overall length, along its front
-    const len = cabs.filter(c => c.type !== "wall" && c.type !== "filler").reduce((a, c) => Math.max(a, c.x + c.width), 0);
+    // the run's length: its cabinets only, as everywhere in the pack (K6)
+    const len = k.runs.find(x => x.code === r.code)?.length ?? cabs.filter(c => c.type !== "wall" && c.type !== "filler").reduce((a, c) => Math.max(a, c.x + c.width), 0);
     const a = toPlan(r, 0, 900), b = toPlan(r, len, 900);
     const a0 = toPlan(r, 0, 650), b0 = toPlan(r, len, 650);
     ents.push({ t: "line", a: a0, b: a, layer: "DIMS" }, { t: "line", a: b0, b, layer: "DIMS" }, { t: "line", a, b, layer: "DIMS" });
@@ -131,9 +132,37 @@ export function planDrawing(input: KitchenOrderInput, k: KitchenParts): Drawing 
     const vertical = Math.abs(a[0] - b[0]) < 1;
     ents.push(text(vertical ? [mid[0] - 30, mid[1]] : [mid[0], mid[1] + 30], 80, `${r.code}: ${fmt(len)}`, "center", "DIMS", vertical ? 90 : 0));
   }
+  // the room inside the walls, and every opening (K5)
+  const room = roomSize(input);
+  if (room) {
+    const top = -room.z0, bottom = -room.z1;
+    const outer = input.plan.walls.reduce((a, w) => Math.max(a, -Math.min(w.z0, w.z1) * 1000), top);
+    const left = input.plan.walls.reduce((a, w) => Math.min(a, Math.min(w.x0, w.x1) * 1000), room.x0);
+    ents.push(...dimH(room.x0, room.x1, outer + 450, top, 80));
+    ents.push(...dimV(bottom, top, left - 450, room.x0, 80));
+    ents.push(text([(room.x0 + room.x1) / 2, outer + 650], 80, `Room inside ${room.width} x ${room.depth} mm, ceiling ${input.plan.ceiling ?? 2800} mm (as drawn: measure on site)`));
+  }
+  for (const o of openingRows(input)) {
+    const horiz = o.plan.x1 - o.plan.x0 >= o.plan.y1 - o.plan.y0;
+    const cx = (o.plan.x0 + o.plan.x1) / 2, cy = (o.plan.y0 + o.plan.y1) / 2;
+    const label = `${o.id} ${o.width}${o.type === "window" ? ` sill ${o.sill} head ${o.head}` : ` head ${o.head}`}`;
+    ents.push(text(horiz ? [cx, (o.wall === "top wall" ? o.plan.y1 : o.plan.y0 - 120) + 60] : [o.wall === "left wall" ? o.plan.x0 - 60 : o.plan.x1 + 140, cy], 60, label, "center", o.type === "door" ? "DOORS" : "WINDOWS", horiz ? 0 : 90));
+  }
+  // services: a marked square at the wall with its tag
+  // labels stagger where services sit close together, so none overlap
+  const placed: P2[] = [];
+  for (const sv of services(input, k)) {
+    const [px, py] = sv.at;
+    ents.push(rect(px - 35, py - 35, 70, 70, "SERVICES"));
+    const near = placed.filter(([qx, qy]) => Math.abs(qx - px) < 260 && Math.abs(qy - py) < 200).length;
+    placed.push([px, py]);
+    ents.push(text([px, py + 60 + near * 70], 50, `${sv.id} ${SERVICE_TAG[sv.kind]}`, "center", "SERVICES"));
+  }
+
   const [x0, y0, x1] = bounds(ents);
-  ents.push(text([x0, y0 - 250], 70, "Plan, mm. Blue dashed: wall cabinets above", "left"));
-  ents.push(text([x0, y0 - 370], 70, "Red dashed: worktop cut-outs", "left"));
+  ents.push(text([x0, y0 - 250], 70, "Plan, mm. Blue dashed: wall cabinets above. Red dashed: worktop cut-outs.", "left"));
+  ents.push(text([x0, y0 - 370], 70, "Services (purple, proposed): W water, Dr drain, G gas, E power, Du hood duct. Heights in the services table.", "left"));
+  ents.push(text([x0, y0 - 490], 70, "Openings: W window / D door, width, sill and head in mm as drawn: measure on site.", "left"));
   void x1;
   return { name: "plan", title: "Plan", ents };
 }
@@ -192,6 +221,8 @@ export function elevationDrawings(input: KitchenOrderInput, k: KitchenParts): Dr
       const labelY = c.type === "wall" ? c.y + c.height + 50 : c.type === "base" || c.type === "appliance" ? c.y + c.height + 120 : c.y + c.height + 50;
       if (c.kind !== "fridge-single" && c.type !== "filler") ents.push(text([c.x + c.width / 2, labelY], 50, c.code));
       if (c.type === "filler" && c.label === "Corner filler") ents.push(text([c.x + c.width / 2, c.y + c.height + 50], 40, "filler"));
+      if (c.kind === "end-panel") ents.push(text([c.x + c.width / 2, c.y + c.height + 50], 35, "EP"));
+      if (c.kind === "wall-filler") ents.push(text([c.x + c.width / 2, c.y + c.height + 50], 35, "WF"));
     }
     // plinth and worktops
     for (const p of k.parts.filter(x => x.run === r.code && x.role === "plinth")) ents.push(rect(p.box.x0, 0, p.box.x1 - p.box.x0, plinth - 3, "PLINTH"));
@@ -208,10 +239,20 @@ export function elevationDrawings(input: KitchenOrderInput, k: KitchenParts): Dr
       ents.push(rect(x + w / 2 - 140, y + 380, 280, 2800 - y - 380, "APPLIANCES"));
       ents.push(text([x + w / 2, y + 130], 55, "HOOD"));
     });
-    // dimensions: each unit under the floor line, the run, and the heights
-    const base = cabs.filter(c => c.type !== "wall");
+    // dimensions: each unit under the floor line, the run, and the heights.
+    // The run's length is its cabinets only (K6); fillers and end panels are
+    // dimensioned on their own, and the overall size is written beside it.
+    const base = cabs.filter(c => c.type !== "wall" && !(c.type === "filler" && c.y > 1000));
     base.forEach(c => ents.push(...dimH(c.x, c.x + c.width, -180, -10, 55)));
-    ents.push(...dimH(x0, len, -380, -200, 70));
+    const rs = k.runs.find(x => x.code === r.code);
+    const runLen = rs?.length ?? len;
+    ents.push(...dimH(0, runLen, -380, -200, 70));
+    if (rs && rs.extras) ents.push(text([runLen / 2, -470], 50, `${r.code}: ${runLen} mm of cabinets; ${rs.overall} mm overall with fillers and end panels`, "center", "DIMS"));
+    void x0;
+    for (const sv of services(input, k).filter(x => x.run === r.code)) {
+      ents.push(rect(sv.x - 30, sv.height - 30, 60, 60, "SERVICES"));
+      ents.push(text([sv.x + 45, sv.height - 20], 40, `${sv.id} ${SERVICE_TAG[sv.kind]} ${sv.height}`, "left", "SERVICES"));
+    }
     const counter = (PLINTH + CARCASS) * 1000 + (k.worktops.find(w => w.run === r.code)?.thickness ?? 20);
     const hasUpper = cabs.some(c => c.type === "wall");
     const hasTall = cabs.some(c => c.type === "tall");
@@ -219,7 +260,7 @@ export function elevationDrawings(input: KitchenOrderInput, k: KitchenParts): Dr
     if (k.worktops.some(w => w.run === r.code)) ents.push(...dimV(0, counter, -330, 0, 55));
     if (hasUpper) ents.push(...dimV(UPPER_BOTTOM * 1000, (UPPER_BOTTOM + 0.762) * 1000, -150, 0, 50));
     if (hasTall || hasUpper) ents.push(...dimV(0, TALL_TOP * 1000, -510, 0, 55));
-    ents.push(text([0, -620], 80, `Elevation ${r.code}, all sizes in mm`, "left"));
+    ents.push(text([0, -640], 80, `Elevation ${r.code}, all sizes in mm. Purple: services (proposed), with height above the floor.`, "left"));
     return { name: `elevation-${r.code}`, title: `Elevation ${r.code}`, ents };
   });
 }

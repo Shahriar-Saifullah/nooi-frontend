@@ -73,9 +73,9 @@ export default function ListingOptionsFields({
           {value.price_unit === "metre"
             ? `Made to measure: the price above${priceLabel ? ` (${currency} ${priceLabel})` : ""} is per metre of width. Shoppers choose a width, or stretch it in their room.`
             : value.price_unit === "sqm"
-              ? `The price above${priceLabel ? ` (${currency} ${priceLabel})` : ""} is per square metre. ${value.sqm_mode === "area" ? "Shoppers enter the area they need (tiles, flooring)." : "Shoppers enter width × height within your ranges (windows, doors, glass)."}`
+              ? `The price above${priceLabel ? ` (${currency} ${priceLabel})` : ""} is per square metre. ${value.sqm_mode === "area" ? tr("Shoppers enter the area they need (tiles, flooring).") : tr("Shoppers enter width × height within your ranges (windows, doors, glass).")}`
               : value.price_unit === "set"
-                ? "One price for a set. Say below what a set contains."
+                ? tr("One price for a set. Say below what a set contains.")
                 : "One price for the piece as listed."}
         </span>
       </div>

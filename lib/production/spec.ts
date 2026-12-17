@@ -12,7 +12,8 @@
  */
 
 import { PLINTH, CARCASS, TALL_TOP, UPPER_BOTTOM } from "@/lib/kitchen/model";
-import { countertopName, frontFinishName, hardwareName, type KitchenParts } from "./parts";
+import { colourConfirmed, countertopName, frontFinishName, hardwareName, type KitchenParts } from "./parts";
+import { CONFIRM_FIELDS, defaultFactoryOptions } from "./options";
 import type { KitchenOrderInput } from "./placement";
 import type { ProductionRules } from "./rules";
 
@@ -37,22 +38,27 @@ export const SPEC_FIELDS = [
 ] as const;
 export type SpecKey = (typeof SPEC_FIELDS)[number]["key"];
 
-const TO_CONFIRM = "To confirm";
+export const TO_CONFIRM = "To confirm";
 
 /** The form filled from the design; anything the design doesn't decide says "To confirm". */
 export function kitchenSpec(input: KitchenOrderInput, k: KitchenParts, rules: ProductionRules): Record<SpecKey, string> {
   const s = input.style;
+  const opts = input.production ?? defaultFactoryOptions(s.countertop);
+  const answer = (key: (typeof CONFIRM_FIELDS)[number]["key"]) => opts.details[key]?.trim() || "";
   const qty = (match: (item: string) => boolean) => k.hardware.filter(h => match(h.item)).reduce((a, h) => a + h.qty, 0);
   const hinges = qty(i => i === rules.hingeName);
-  const drawers = qty(i => i.startsWith(rules.runnerName));
-  const handles = qty(i => i.startsWith("Handle"));
+  const drawers = k.cabinets.reduce((a, c) => a + c.fronts.filter(f => f.kind === "drawer").length, 0);
+  const handles = qty(i => i.startsWith("Handle ("));
   const fillers = k.cabinets.filter(c => c.type === "filler");
   const hasTall = k.cabinets.some(c => c.type === "tall");
   const hasWall = k.cabinets.some(c => c.type === "wall");
   const counter = Math.round((PLINTH + CARCASS) * 1000) + (k.worktops[0]?.thickness ?? 20);
+  const fin = (kind: string) => k.finishing.filter(f => f.kind === kind);
+  const endPanels = fin("end panel"), sides = fin("finished side"), wallFillers = fin("wall filler");
+  const gap = input.plan.ceiling ? input.plan.ceiling - Math.round(TALL_TOP * 1000) : 0;
   return {
     dimensions: [
-      k.runs.map(r => `${r.code} ${r.length} mm long`).join("; "),
+      k.runs.map(r => `${r.code} ${r.length} mm of cabinets${r.extras ? ` (${r.overall} mm with fillers and end panels)` : ""}`).join("; "),
       `worktop at ${counter} mm`,
       hasWall ? `wall cabinets ${Math.round(UPPER_BOTTOM * 1000)}–${Math.round(TALL_TOP * 1000)} mm` : "",
       hasTall ? `tall units to ${Math.round(TALL_TOP * 1000)} mm` : "",
@@ -60,27 +66,49 @@ export function kitchenSpec(input: KitchenOrderInput, k: KitchenParts, rules: Pr
     ].filter(Boolean).join("; "),
     carcass: `${rules.carcassBoard.material}, ${rules.carcassBoard.thickness} mm (Nooi default)`,
     back: `${rules.backBoard.material}, ${rules.backBoard.thickness} mm (Nooi default)`,
-    doors: `${frontFinishName(s)}; full overlay, ${rules.frontGap} mm gaps`,
+    doors: `${frontFinishName(s)}; full overlay, ${rules.frontGap} mm gaps${s.front.startsWith("#") ? "; painted MDF, no edge banding" : ""}${s.frontStyle === "shaker" ? `; shaker profile ${rules.shakerFrame} mm frame` : ""}`,
     sliding_doors: "None",
     hinges: hinges ? `${hinges} × ${rules.hingeName.toLowerCase()}` : "None",
     handles: s.handleStyle === "bar" || s.handleStyle === "knob" ? `${handles} × ${s.handleStyle} handle, ${hardwareName(s)}` : s.handleStyle === "cutout" ? "Handle-free (cut-out)" : "Handle-free",
-    runners: drawers ? `${drawers} drawers, ${rules.runnerName.toLowerCase()}` : "None",
+    runners: drawers
+      ? opts.drawerBox === "metal"
+        ? `${drawers} drawers: ${opts.drawerBrand || rules.drawerBox.metalName}; bottoms and backs in the cut list`
+        : `${drawers} wooden drawer boxes on ${rules.runnerName.toLowerCase()}; box parts in the cut list`
+      : "None",
     rails: "None",
-    special_hardware: TO_CONFIRM,
-    fillers: fillers.length ? `${fillers.length} corner filler${fillers.length === 1 ? "" : "s"} (${fillers.map(f => `${f.code} ${f.width} mm`).join(", ")}); others to scribe on site` : "Scribe on site where needed",
-    top_panel: hasTall || hasWall ? TO_CONFIRM : "None",
+    special_hardware: answer("special_hardware") || TO_CONFIRM,
+    fillers: [
+      fillers.filter(f => f.kind === "filler").length ? `Corner: ${fillers.filter(f => f.kind === "filler").map(f => `${f.code} ${f.width} mm`).join(", ")}` : "",
+      wallFillers.length ? `To walls: ${wallFillers.map(f => `${f.code} ${f.width} mm`).join(", ")}` : "",
+    ].filter(Boolean).join("; ") || "None needed; scribe to the walls on site",
+    top_panel: hasTall || hasWall ? answer("top_panel") || (gap > 0 ? `${TO_CONFIRM} (${gap} mm from the top of the units to the ceiling)` : TO_CONFIRM) : "None",
     kick: `${Math.round(PLINTH * 1000)} mm plinth, set back ${rules.plinthSetback} mm, to match fronts`,
-    end_panels: TO_CONFIRM,
-    install_on: TO_CONFIRM,
-    cornice: TO_CONFIRM,
+    end_panels: [
+      endPanels.length ? `${endPanels.length} applied end panel${endPanels.length === 1 ? "" : "s"} (${endPanels.map(f => f.code).join(", ")})` : "",
+      sides.length ? `${sides.length} finished side${sides.length === 1 ? "" : "s"} (${sides.map(f => f.code).join(", ")})` : "",
+    ].filter(Boolean).join("; ") || "None: no cabinet side shows",
+    install_on: answer("install_on") || TO_CONFIRM,
+    cornice: answer("cornice") || (hasTall || hasWall ? TO_CONFIRM : "No"),
     notes: [
-      `Worktop: ${countertopName(s.countertop)}`,
+      `Worktop: ${countertopName(s.countertop)}, ${k.worktopBy === "local" ? "by a local fabricator, templated after the cabinets are installed" : "by the factory"}`,
+      rules.wetAreaNote,
       k.appliances.length ? `appliances: ${k.appliances.map(a => a.item).join(", ")}` : "",
       "sizes are from the design; please confirm on site",
+      opts.notes,
     ].filter(Boolean).join("; "),
   };
 }
 
 export function specRows(spec: Record<SpecKey, string>): [string, string, string][] {
   return SPEC_FIELDS.map(f => [f.label, f.zh, spec[f.key] ?? ""]);
+}
+
+/**
+ * What still has to be decided before the pack may go to a factory (client
+ * round 2, K7/K10): every "To confirm" row, and the colour code.
+ */
+export function openItems(input: KitchenOrderInput, spec: Record<SpecKey, string>): string[] {
+  const out: string[] = SPEC_FIELDS.filter(f => (spec[f.key] ?? "").startsWith(TO_CONFIRM)).map(f => f.label);
+  if (!colourConfirmed(input.style)) out.push(input.style.front.startsWith("wood") ? "Veneer sample reference" : "Front colour code (RAL / NCS)");
+  return out;
 }

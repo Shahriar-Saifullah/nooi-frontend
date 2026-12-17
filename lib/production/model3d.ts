@@ -32,7 +32,7 @@ function colours(style: KitchenStyle): Record<MatKey, [number, number, number]> 
   };
 }
 
-const roleMat = (r: PartRole): MatKey => (r === "shelf" ? "carcass" : r);
+const roleMat = (r: PartRole): MatKey => (r === "shelf" || r === "drawer" ? "carcass" : r);
 
 function solids(k: KitchenParts): Solid[] {
   return [
