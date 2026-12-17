@@ -25,6 +25,8 @@ export interface KitchenStyle {
   front: string;
   countertop: string;
   hardware: "chrome" | "black" | "brass";
+  /** the factory colour: RAL / NCS code or a physical sample reference (client round 2, K10). The swatch is only a screen colour. */
+  colourCode?: string;
 }
 
 export const DEFAULT_KITCHEN_STYLE: KitchenStyle = {

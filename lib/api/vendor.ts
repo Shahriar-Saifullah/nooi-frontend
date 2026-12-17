@@ -417,6 +417,8 @@ export interface VendorPayoutAccount {
   bank_name: string | null;
   bank_address?: string | null;
   bank_country?: string | null;
+  /** the currency a foreign account receives: CNY, USD or SAR */
+  receive_currency?: string | null;
   city: string;
   mobile: string;
   verified: boolean;
@@ -442,6 +444,10 @@ export interface VendorEarningLine {
   payable_at: string | null;
   paid_at: string | null;
   note: string | null;
+  /** The same amounts in the vendor's own currency (CNY for a Chinese factory). */
+  gross_vendor?: number;
+  commission_vendor?: number;
+  net_vendor?: number;
 }
 
 export interface VendorPayoutRow {
@@ -464,6 +470,11 @@ export interface VendorPaymentsData {
   account: VendorPayoutAccount | null;
   lines: VendorEarningLine[];
   payouts: VendorPayoutRow[];
+  /** The vendor's own currency; balance_vendor holds the balance in it. */
+  vendor_currency?: string;
+  balance_vendor?: { pending: number; payable: number; in_payout: number; paid: number; gross_sales: number; commission: number };
+  /** Saudi vendors charge their own shipping; overseas factories hand over at the port. */
+  charges_shipping?: boolean;
 }
 
 export async function getVendorPayments(): Promise<ApiResponse<VendorPaymentsData>> {
@@ -482,7 +493,7 @@ export async function getVendorPayments(): Promise<ApiResponse<VendorPaymentsDat
 export async function saveVendorPayoutAccount(payload: {
   account_holder: string; iban?: string; bank_name?: string; mobile?: string; city?: string;
   // international accounts
-  account_number?: string; swift_bic?: string; bank_address?: string; bank_country?: string; phone?: string;
+  account_number?: string; swift_bic?: string; bank_address?: string; bank_country?: string; phone?: string; receive_currency?: string;
 }): Promise<ApiResponse<{ account: VendorPayoutAccount; message?: string }>> {
   try {
     const res = await requestJson<{ success: boolean; data: { account: VendorPayoutAccount }; message?: string; error?: string }, typeof payload>({

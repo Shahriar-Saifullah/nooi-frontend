@@ -31,14 +31,15 @@ export function useKitchenPrices(): KitchenPriceList {
   return p;
 }
 
-export default function KitchenEstimate({ data }: { data: KitchenData }) {
+/** `finishing`: end panels and fillers as the order pack counts them (from the plan), when the page has worked them out. */
+export default function KitchenEstimate({ data, finishing }: { data: KitchenData; finishing?: { endPanels: number; fillers: number } }) {
   const prices = useKitchenPrices();
   const [withAppliances, setWithAppliances] = useState(false);
   const [open, setOpen] = useState(false);
-  const q = useMemo(() => quoteKitchen(data, prices, {
+  const q = useMemo(() => quoteKitchen({ ...data, finishing }, prices, {
     includeAppliances: withAppliances,
     countertopName: COUNTERTOPS.find(c => c.id === data.style.countertop)?.name,
-  }), [data, prices, withAppliances]);
+  }), [data, finishing, prices, withAppliances]);
   const money = (n: number) => formatMoney(n, q.currency);
 
   if (q.metres === 0) return null;

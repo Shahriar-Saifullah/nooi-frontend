@@ -161,7 +161,7 @@ export default function ListingExtrasFields({
                   <a href={c.url} target="_blank" rel="noreferrer" style={{ color: "#004643" }}>{tr("View file")}</a>
                 ) : null}
                 <label style={{ ...linkBtn, display: "inline-block" }}>
-                  {c.url ? "Replace file" : "Attach file"}
+                  {c.url ? tr("Replace file") : tr("Attach file")}
                   <input type="file" accept="application/pdf,image/jpeg,image/png" hidden onChange={e => attach(i, e.target.files?.[0])} />
                 </label>
                 <span style={{ flex: 1 }} />

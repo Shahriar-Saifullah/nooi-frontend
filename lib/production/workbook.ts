@@ -12,6 +12,7 @@ import type { KitchenOrderInput } from "./placement";
 import type { ProductionRules } from "./rules";
 import type { Cell, Sheet } from "./xlsx";
 import { specRows, type SpecKey } from "./spec";
+import { openingRows, services } from "./site";
 
 export const CUT_HEADER = ["Part ID", "Cabinet", "Part", "Material", "Thickness", "Length", "Width", "Qty", "Grain",
   "Edge L1", "Edge L2", "Edge W1", "Edge W2", "Cut length", "Cut width", "Notes"];
@@ -29,19 +30,21 @@ export function cutListRows(k: KitchenParts, rules: ProductionRules): Cell[][] {
  * what the first factories asked for. `parts: true` adds the cut list, edge
  * banding, hardware and the construction rules behind them.
  */
-export function orderSheets(input: KitchenOrderInput, k: KitchenParts, rules: ProductionRules, opts: { parts: boolean; spec: Record<SpecKey, string> }): Sheet[] {
+export function orderSheets(input: KitchenOrderInput, k: KitchenParts, rules: ProductionRules, opts: { parts: boolean; spec: Record<SpecKey, string>; open?: string[] }): Sheet[] {
   const o = input.order, s = input.style;
   const mats = materialTotals(k.parts);
   const bands = bandingTotals(k.parts, rules);
   const summary: Cell[][] = [
     ["Nooi kitchen order pack", ""],
+    ...(opts.open?.length ? [["DRAFT: NOT FOR PRODUCTION", `Still to confirm: ${opts.open.join("; ")}`]] : []),
     ["Order", o.orderNo], ["Client", o.client], ["Project", o.project], ["Date", o.date],
     ...(o.designer ? [["Designer", o.designer]] : []),
     ...(opts.parts ? [["Construction rules", rules.name]] : []),
     ["", ""],
     ["Fronts", frontFinishName(s)], ["Handles", `${s.handleStyle}, ${hardwareName(s)}`], ["Worktop", countertopName(s.countertop)],
     ["", ""],
-    ["Runs", k.runs.map(r => `${r.code} ${r.length} mm`).join(", ")],
+    ["Runs (cabinets only)", k.runs.map(r => `${r.code} ${r.length} mm${r.extras ? ` (${r.overall} mm overall)` : ""}`).join(", ")],
+    ["Worktop by", k.worktopBy === "local" ? "Local fabricator, templated after installation" : "The factory"],
     ["Cabinets", k.cabinets.filter(c => c.type !== "appliance" && c.type !== "filler").length],
     ["Worktop pieces", k.worktops.length],
     ...(opts.parts ? [
@@ -58,7 +61,7 @@ export function orderSheets(input: KitchenOrderInput, k: KitchenParts, rules: Pr
     ...k.warnings.map(w => ["•", w]),
     ...(o.notes ? [["", ""], ["Notes", o.notes]] : []),
   ];
-  const boldRows = summary.map((r, i) => (i === 0 || ["Board", "Edge banding", "Please check"].includes(String(r[0])) ? i : -1)).filter(i => i >= 0);
+  const boldRows = summary.map((r, i) => (i === 0 || String(r[0]).startsWith("DRAFT") || ["Board", "Edge banding", "Please check"].includes(String(r[0])) ? i : -1)).filter(i => i >= 0);
 
   return [
     { name: "Summary", rows: summary, header: false, widths: [34, 70, 12], bold: boldRows },
@@ -67,6 +70,27 @@ export function orderSheets(input: KitchenOrderInput, k: KitchenParts, rules: Pr
       rows: [["Cabinet", "Run", "Type", "Description", "Width", "Height", "Depth", "From run start", "Bottom above floor", "Doors", "Drawers", "Contents", "Notes"],
         ...k.cabinets.map(c => [c.code, c.run, c.type, c.label, c.width, c.height, c.depth, c.x, c.y,
           c.fronts.filter(f => f.kind === "door").length, c.fronts.filter(f => f.kind === "drawer").length, c.contents, c.notes])],
+    },
+    {
+      name: "Finishing",
+      rows: [["Item", "Run", "Kind", "On / beside", "Side", "Height", "Depth or width", "Thickness", "Notes"],
+        ...k.finishing.map(f => [f.code, f.run, f.kind, f.cabinet, f.side, f.height, f.width, f.thickness, f.notes])],
+      widths: [14, 6, 14, 12, 7, 8, 12, 9, 50],
+    },
+    {
+      name: "Site",
+      rows: [
+        ["Openings (as drawn; measure on site)", "", "", "", "", "", ""],
+        ["Opening", "Type", "Wall", "From inside corner", "Width", "Sill", "Head"],
+        ...openingRows(input).map(o => [o.id, o.type, o.wall, o.from, o.width, o.type === "window" ? o.sill : "", o.head]),
+        ["", "", "", "", "", "", ""],
+        ["Services (Nooi's proposal; confirm at the site measure)", "", "", "", "", "", ""],
+        ["Service", "What", "Run", "Cabinet", "From run start", "Height", "Notes"],
+        ...services(input, k).map(sv => [sv.id, sv.label, sv.run, sv.cabinet, sv.x, sv.height, sv.notes]),
+        ["", "", "", "", "", "", ""],
+        ["Ceiling height (as drawn)", input.plan.ceiling ?? "", "", "", "", "", ""],
+      ],
+      header: false, widths: [12, 40, 10, 14, 14, 8, 60], bold: [0, 1, 4 + openingRows(input).length, 5 + openingRows(input).length],
     },
     { name: "Factory details", rows: [["Item", "中文", "Value"], ...specRows(opts.spec)], widths: [40, 22, 90] },
     ...(opts.parts ? partSheets(k, rules) : []),
@@ -91,7 +115,14 @@ function partSheets(k: KitchenParts, rules: ProductionRules): Sheet[] {
         .filter(e => p.edges[e])
         .map(e => [p.id, p.edges[e] === "F" ? rules.frontBanding.material : rules.carcassBanding.material, e, e.startsWith("L") ? p.length : p.width]))],
     },
-    { name: "Hardware", rows: [["Item", "Finish", "Qty", "Used in"], ...k.hardware.map(h => [h.item, h.finish, h.qty, h.usedIn.join(", ")])] },
+    { name: "Hardware", rows: [["Item", "Finish", "Qty", "Used in", "Your own fitting (factory to fill in)", "Remarks"], ...k.hardware.map(h => [h.item, h.finish, h.qty, h.usedIn.join(", "), "", ""])], widths: [60, 12, 6, 40, 36, 30] },
+    {
+      name: "Hardware per cabinet",
+      rows: [["Cabinet", "Item", "Finish", "Qty", "Your own fitting", "Remarks"],
+        ...k.hardware.flatMap(h => Object.entries(h.perCabinet).map(([c, q]) => [c, h.item, h.finish, q, "", ""] as Cell[]))
+          .sort((a, b) => String(a[0]).localeCompare(String(b[0])) || String(a[1]).localeCompare(String(b[1])))],
+      widths: [14, 60, 12, 6, 36, 30],
+    },
   ];
 }
 
@@ -116,5 +147,12 @@ export function rulesRows(r: ProductionRules): Cell[][] {
     ["Hinge", r.hingeName],
     ["Drawer runners", `${r.runnerName}; lengths ${r.runnerLengths.join("/")} mm`],
     ["Legs", `${r.legs.normal} per cabinet, ${r.legs.wide} when wider than ${r.legs.wideFrom} mm`],
+    ["Painted fronts", `${r.paintedFront.material}, ${r.paintedFront.finish}`],
+    ["Shaker / arched fronts", `CNC-routed, ${r.shakerFrame} mm frame, centre panel recessed ${r.shakerRecess} mm (or 5-piece framed); flat below ${r.shakerMinHeight} mm high`],
+    ["Drawer boxes", `${r.drawerBox.metalName}; bottom = inside width − ${r.drawerBox.bottomDeduct}, back = inside width − ${r.drawerBox.backDeduct}, bottom depth = runner − ${r.drawerBox.depthDeduct}; or a wooden box ${r.drawerBox.board.thickness} mm with ${r.drawerBox.woodSideClearance} mm runner clearance each side`],
+    ["Connectors", `${r.connectorName} + ${r.dowelName}: ${r.connectorsPerEnd} per end of every full-depth panel, 1 per rail end`],
+    ["Wall cabinets", `${r.wallHangerName} each, on ${r.hangingRailName}`],
+    ["Sink cabinet", r.sinkCarcassBoard ? `${r.sinkCarcassBoard.material}${r.sealSinkEdges ? ", every edge banded and sealed" : ""}` : "as the other carcasses"],
+    ...(r.wetAreaNote ? [["Wet areas", r.wetAreaNote]] : []),
   ];
 }

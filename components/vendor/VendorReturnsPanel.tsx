@@ -9,14 +9,14 @@
 import React, { useEffect, useState } from "react";
 import { getVendorReturns, respondToClaim, type VendorClaim, type VendorReturns } from "@/lib/api/vendorReturns";
 
-import { tr } from "@/lib/i18n/vendor";
+import { tr, useVendorLanguageStore, vendorDate } from "@/lib/i18n/vendor";
 const TONE: Record<string, { bg: string; fg: string }> = {
   requested: { bg: "#FFFBF2", fg: "#563D00" },
   refunding: { bg: "#F0FFFE", fg: "#004743" },
   refunded: { bg: "#FFFAF9", fg: "#812F28" },
   declined: { bg: "#F1F4F4", fg: "#343837" },
 };
-const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+const day = (iso: string) => vendorDate(iso);
 
 function Claim({ c, onResponded }: { c: VendorClaim; onResponded: (c: VendorClaim) => void }) {
   const [note, setNote] = useState("");
@@ -36,9 +36,9 @@ function Claim({ c, onResponded }: { c: VendorClaim; onResponded: (c: VendorClai
       <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }}>
         <div style={{ display: "flex", flexDirection: "column" }}>
           <span style={{ fontSize: "14px", fontWeight: 600, color: "#101212" }}>{c.item} × {c.quantity}</span>
-          <span style={{ fontSize: "12px", color: "#8E9493" }}>Order {c.order_number ?? "—"} · claim opened {day(c.created_at)}</span>
+          <span style={{ fontSize: "12px", color: "#8E9493" }}>{tr("Order")} {c.order_number ?? "—"} · {tr("claim opened")} {day(c.created_at)}</span>
         </div>
-        <span style={{ alignSelf: "flex-start", background: tone.bg, color: tone.fg, fontSize: "11.5px", fontWeight: 600, padding: "3px 9px", borderRadius: "999px" }}>{c.status_label}</span>
+        <span style={{ alignSelf: "flex-start", background: tone.bg, color: tone.fg, fontSize: "11.5px", fontWeight: 600, padding: "3px 9px", borderRadius: "999px" }}>{tr(c.status_label)}</span>
       </div>
       <div style={{ fontSize: "13px", color: "#343837" }}><strong>{tr("Shopper:")}</strong> {c.reason}</div>
       {c.photos.length > 0 && (
@@ -46,19 +46,19 @@ function Claim({ c, onResponded }: { c: VendorClaim; onResponded: (c: VendorClai
           {c.photos.map(u => <a key={u} href={u} target="_blank" rel="noopener noreferrer" style={{ width: 64, height: 64, borderRadius: 6, background: `#EAEDEC url("${u}") center/cover`, display: "block" }} />)}
         </div>
       )}
-      <span style={{ fontSize: "12px", color: "#646968" }}>{c.status_note}</span>
+      <span style={{ fontSize: "12px", color: "#646968" }}>{tr(c.status_note)}</span>
       {c.decision_note && <div style={{ fontSize: "12.5px", color: "#343837" }}><strong>{tr("Nooi:")}</strong> {c.decision_note}{c.decided_at ? ` (${day(c.decided_at)})` : ""}</div>}
       {c.vendor_response && <div style={{ fontSize: "12.5px", color: "#124525", background: "#F4FFF6", borderRadius: "8px", padding: "8px 10px" }}><strong>{tr("Your side:")}</strong> {c.vendor_response.note}</div>}
       {c.can_respond && (
         <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
           <textarea rows={3} value={note} onChange={e => { setNote(e.target.value); setErr(""); }}
-            placeholder="What you see in the photos, and anything Nooi should know (quality-check photos, packing, what you can offer)."
+            placeholder={tr("What you see in the photos, and anything Nooi should know (quality-check photos, packing, what you can offer).")}
             style={{ padding: "9px 10px", border: "1px solid #D5DBDA", borderRadius: "8px", fontSize: "13px", resize: "vertical", fontFamily: "inherit" }} />
           <button type="button" disabled={busy || note.trim().length < 10} onClick={send}
             style={{ alignSelf: "flex-start", background: "#004643", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "8px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer", opacity: busy || note.trim().length < 10 ? 0.5 : 1 }}>
-            {busy ? "Sending…" : "Send your side to Nooi"}
+            {busy ? tr("Sending…") : tr("Send your side to Nooi")}
           </button>
-          {err && <span style={{ fontSize: "12px", color: "#812F28" }}>{err}</span>}
+          {err && <span style={{ fontSize: "12px", color: "#812F28" }}>{tr(err)}</span>}
         </div>
       )}
     </div>
@@ -66,6 +66,7 @@ function Claim({ c, onResponded }: { c: VendorClaim; onResponded: (c: VendorClai
 }
 
 export default function VendorReturnsPanel() {
+  const zh = useVendorLanguageStore(st => st.lang) === "zh";
   const [data, setData] = useState<VendorReturns | null>(null);
   const [err, setErr] = useState("");
   useEffect(() => {
@@ -86,23 +87,23 @@ export default function VendorReturnsPanel() {
 
       {data && (
         <div style={{ border: "1px solid #EAEDEC", borderRadius: "12px", padding: "16px 18px", background: "#FBFCFC", display: "flex", flexDirection: "column", gap: "10px" }}>
-          <div style={{ fontSize: "14px", fontWeight: 600, color: "#101212" }}>What happens on a return</div>
+          <div style={{ fontSize: "14px", fontWeight: 600, color: "#101212" }}>{tr("What happens on a return")}</div>
           <ol style={{ margin: 0, paddingInlineStart: "18px", display: "flex", flexDirection: "column", gap: "6px", fontSize: "13px", color: "#343837", lineHeight: 1.5 }}>
-            {data.rules.steps.map((s, i) => <li key={i}>{s}</li>)}
+            {(zh && data.rules.steps_zh?.length ? data.rules.steps_zh : data.rules.steps).map((s, i) => <li key={i}>{s}</li>)}
           </ol>
           <div style={{ fontSize: "13px", color: "#343837", borderTop: "1px solid #EAEDEC", paddingTop: "10px" }}>
-            <strong>{tr("Return shipping:")}</strong> {data.rules.return_shipping}
+            <strong>{tr("Return shipping:")}</strong> {(zh && data.rules.return_shipping_zh) || data.rules.return_shipping}
           </div>
         </div>
       )}
 
-      {err && <div style={{ fontSize: "13px", color: "#812F28" }}>{err}</div>}
+      {err && <div style={{ fontSize: "13px", color: "#812F28" }}>{tr(err)}</div>}
       {data && data.claims.length === 0 && (
         <div style={{ border: "1px dashed #D5DBDA", borderRadius: "12px", padding: "40px 20px", textAlign: "center", color: "#646968", fontSize: "13px" }}>{tr("No claims on your items.")}</div>
       )}
-      {open.length > 0 && <div style={{ fontSize: "13px", fontWeight: 600, color: "#101212" }}>Open ({open.length})</div>}
+      {open.length > 0 && <div style={{ fontSize: "13px", fontWeight: 600, color: "#101212" }}>{tr("Open")} ({open.length})</div>}
       {open.map(c => <Claim key={c.id} c={c} onResponded={n => setData(d => d && { ...d, claims: d.claims.map(x => x.id === n.id ? n : x) })} />)}
-      {closed.length > 0 && <div style={{ fontSize: "13px", fontWeight: 600, color: "#101212", marginTop: "6px" }}>Closed ({closed.length})</div>}
+      {closed.length > 0 && <div style={{ fontSize: "13px", fontWeight: 600, color: "#101212", marginTop: "6px" }}>{tr("Closed")} ({closed.length})</div>}
       {closed.map(c => <Claim key={c.id} c={c} onResponded={() => undefined} />)}
     </div>
   );

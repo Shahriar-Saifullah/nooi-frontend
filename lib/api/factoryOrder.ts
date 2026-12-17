@@ -18,6 +18,8 @@ export interface FactoryOrderInfo {
   /** factories outside Saudi Arabia hand over to Nooi instead of shipping */
   handover_mode: boolean;
   can_hand_over: boolean;
+  /** the factory's handover terms and port (factories outside Saudi Arabia) */
+  terms?: { incoterm: string | null; city: string | null; port: string | null } | null;
   shipment_status: string;
 }
 

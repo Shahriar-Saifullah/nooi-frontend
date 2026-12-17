@@ -14,7 +14,11 @@ export interface VendorClaim {
 }
 export interface VendorReturns {
   claims: VendorClaim[];
-  rules: { window_days: number; steps: string[]; return_shipping: string; return_shipping_decided: boolean };
+  rules: {
+    window_days: number; steps: string[]; return_shipping: string; return_shipping_decided: boolean;
+    /** Simplified Chinese versions, for vendors using 中文 */
+    steps_zh?: string[]; return_shipping_zh?: string | null;
+  };
 }
 
 function unwrap<T>(r: ApiResponse<T>): T {

@@ -17,13 +17,18 @@
 
 import { wallLine, wallIndexOf, openingSpan, type PlanOpening, type PlanWallLike, type PlanSize, type WallLine } from "@/lib/walls/openings";
 import type { KitchenStyle } from "./materials";
+import type { FactoryOptions } from "@/lib/production/options";
 
 export type ModuleKind =
   | "base-door" | "drawer-base" | "sink-base" | "dishwasher" | "cooktop-gas" | "cooktop-induction"
   | "oven-tower" | "tall-pantry" | "fridge-single";
 export type UpperKind = "cabinet" | "hood" | null;
 
-export interface KitchenModule { id: string; kind: ModuleKind; width: number; upper: UpperKind }
+export interface KitchenModule {
+  id: string; kind: ModuleKind; width: number; upper: UpperKind;
+  /** a base unit in an L-corner, covered by the other run: fixed blind panel + one door (lib/production/corners) */
+  blindCorner?: boolean;
+}
 export interface KitchenRun {
   id: string;
   /** the wall, by key (stable) with its index as a fallback */
@@ -34,7 +39,11 @@ export interface KitchenRun {
   start: number;
   modules: KitchenModule[];
 }
-export interface KitchenData { runs: KitchenRun[]; style: KitchenStyle }
+export interface KitchenData {
+  runs: KitchenRun[]; style: KitchenStyle;
+  /** what Nooi staff set for the factory (lib/production/options) */
+  production?: FactoryOptions;
+}
 
 export const BASE_DEPTH = 0.6;           // carcass depth, m
 export const COUNTER_OVERHANG = 0.02;
@@ -318,3 +327,58 @@ export const runEdits = {
     return { ...r, modules, start: i === 0 ? r.start + dir * r.modules[0].width : r.start };
   },
 };
+
+// ── hob rules (client round 2, K8) ──────────────────────────────────────────
+
+/** Hob cut-out widths by unit width (mm); the same table the worktop cut-outs use. */
+export const HOB_WIDTH: Record<number, number> = { 600: 560, 750: 720, 900: 850 };
+/** from the hob's edge to a tall unit or a wall beside it */
+export const HOB_SIDE_CLEARANCE = 300;
+/** hood bottom above the hob: gas and induction (manufacturers' usual minimums) */
+export const HOOD_ABOVE_HOB = { gas: 650, induction: 550 } as const;
+/** appliances that must not stand right beside a hob */
+export const HEAT_SENSITIVE: ModuleKind[] = ["dishwasher", "fridge-single"];
+/** where the chimney hood's canopy starts above the floor (lib/kitchen/build draws it here) */
+export const HOOD_BOTTOM = UPPER_BOTTOM + 0.2;
+
+export interface HobProblem { moduleId: string; message: string; fix: string }
+
+const isHob = (k: ModuleKind) => k === "cooktop-gas" || k === "cooktop-induction";
+
+/**
+ * Hob checks on one kitchen: nothing heat-sensitive beside a hob, room from
+ * the hob's edge to a tall unit or a wall, and the hood high enough above it.
+ * `codeOf` names a unit as the order pack does (R1-04). `wallAt` says whether
+ * a wall stands right at a run's start or end (the planner knows; the pack
+ * passes it from the plan).
+ */
+export function hobProblems(runs: { modules: KitchenModule[] }[], codeOf: (runIndex: number, i: number) => string, wallAt?: (runIndex: number, end: "start" | "end") => boolean): HobProblem[] {
+  const out: HobProblem[] = [];
+  runs.forEach((r, ri) => r.modules.forEach((m, i) => {
+    if (!isHob(m.kind)) return;
+    const code = codeOf(ri, i);
+    const gas = m.kind === "cooktop-gas";
+    const w = Math.round(m.width * 1000);
+    const hob = HOB_WIDTH[w] ?? w - 40;
+    const side = (w - hob) / 2;
+    ([[-1, "left", "start"], [1, "right", "end"]] as const).forEach(([d, name, end]) => {
+      const n = r.modules[i + d];
+      if (n && HEAT_SENSITIVE.includes(n.kind)) {
+        out.push({ moduleId: m.id, message: `${code}: the ${MODULES[n.kind].label.toLowerCase()} (${codeOf(ri, i + d)}) stands right beside the ${gas ? "gas " : ""}hob.`,
+          fix: `Put a drawer or door cabinet (at least ${HOB_SIDE_CLEARANCE} mm) between them.` });
+      } else if (n && MODULES[n.kind].tall && side < HOB_SIDE_CLEARANCE) {
+        out.push({ moduleId: m.id, message: `${code}: the hob is ${Math.round(side)} mm from the tall unit ${codeOf(ri, i + d)} on its ${name}; it needs ${HOB_SIDE_CLEARANCE} mm.`,
+          fix: `Put a cabinet of at least ${HOB_SIDE_CLEARANCE} mm between the hob and the tall unit.` });
+      } else if (!n && wallAt?.(ri, end) && side < HOB_SIDE_CLEARANCE) {
+        out.push({ moduleId: m.id, message: `${code}: the hob is ${Math.round(side)} mm from the wall on its ${name}; it needs ${HOB_SIDE_CLEARANCE} mm.`,
+          fix: `Add a cabinet of at least ${HOB_SIDE_CLEARANCE} mm between the hob and the wall.` });
+      }
+    });
+    if (m.upper === "hood") {
+      const above = Math.round((HOOD_BOTTOM - (PLINTH + CARCASS + 0.02)) * 1000);
+      const need = gas ? HOOD_ABOVE_HOB.gas : HOOD_ABOVE_HOB.induction;
+      if (above < need) out.push({ moduleId: m.id, message: `${code}: the hood is ${above} mm above the hob; ${gas ? "a gas" : "an induction"} hob needs ${need} mm.`, fix: "Raise the hood." });
+    }
+  }));
+  return out;
+}

@@ -14,6 +14,7 @@ import type { KitchenOrderInput } from "./placement";
 import type { ProductionRules } from "./rules";
 import { rulesRows } from "./workbook";
 import { SPEC_FIELDS, type SpecKey } from "./spec";
+import { openingRows, services } from "./site";
 
 const PAGE_W = 297, PAGE_H = 210, M = 12;
 const BRAND: [number, number, number] = [0, 56, 50];
@@ -26,7 +27,7 @@ const t = (s: unknown) => String(s ?? "")
 
 const ACI: Record<number, [number, number, number]> = {
   1: [205, 40, 40], 2: [190, 140, 0], 3: [40, 140, 60], 4: [0, 140, 160], 5: [40, 80, 200], 6: [160, 40, 160],
-  7: [20, 20, 20], 8: [120, 120, 120], 9: [170, 170, 170], 30: [210, 110, 20],
+  7: [20, 20, 20], 8: [120, 120, 120], 9: [170, 170, 170], 30: [210, 110, 20], 210: [150, 40, 170],
 };
 
 const SCALES = [10, 20, 25, 30, 40, 50, 75, 100, 125, 150, 200, 250];
@@ -119,7 +120,7 @@ function table(
 
 export function orderPdf(
   input: KitchenOrderInput, k: KitchenParts, rules: ProductionRules, drawings: { plan: Drawing; elevations: Drawing[] },
-  opts: { parts: boolean; spec: Record<SpecKey, string> },
+  opts: { parts: boolean; spec: Record<SpecKey, string>; open?: string[] },
 ): Uint8Array {
   const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
   let page = 1;
@@ -133,6 +134,14 @@ export function orderPdf(
   doc.text(opts.parts ? "Kitchen order pack" : "Kitchen order: drawings", M, 17);
   doc.setFont("helvetica", "normal"); doc.setFontSize(11);
   doc.text(t(`${o.project}  |  Order ${o.orderNo}`), M, 26);
+  const open = opts.open ?? [];
+  if (open.length) {
+    // a draft: something is still "To confirm" (client round 2, K7)
+    doc.setFillColor(205, 40, 40); doc.rect(PAGE_W - M - 92, 8, 92, 18, "F");
+    doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.text("DRAFT - NOT FOR PRODUCTION", PAGE_W - M - 46, 15, { align: "center" });
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7.5);
+    doc.text(t(`${open.length} item${open.length === 1 ? "" : "s"} still to confirm (Details for the factory)`), PAGE_W - M - 46, 21.5, { align: "center" });
+  }
   doc.setTextColor(0, 0, 0);
   const kv = (label: string, value: unknown, x: number, y: number) => {
     doc.setFont("helvetica", "bold"); doc.setFontSize(9); doc.text(t(label), x, y);
@@ -148,7 +157,8 @@ export function orderPdf(
   doc.setFont("helvetica", "bold"); doc.setFontSize(11); doc.setTextColor(...BRAND); doc.text("In this order", x2, y); doc.setTextColor(0, 0, 0);
   y += 7;
   const counts: [string, unknown][] = [
-    ["Runs", k.runs.map(r => `${r.code} (${r.length} mm)`).join(", ")],
+    ["Runs", k.runs.map(r => `${r.code} ${r.length} mm${r.extras ? ` (+${r.extras} fillers/panels = ${r.overall})` : ""}`).join(", ")],
+    ["Finishing", `${k.finishing.length} end panels, finished sides and fillers`],
     ["Cabinets", k.cabinets.filter(c => c.type !== "appliance" && c.type !== "filler").length],
     ...(opts.parts ? [["Boards", `${k.parts.length} pieces`] as [string, unknown]] : []),
     ["Worktop", `${k.worktops.length} piece${k.worktops.length === 1 ? "" : "s"}`],
@@ -185,6 +195,24 @@ export function orderPdf(
     doc.setFontSize(8); doc.setTextColor(90, 90, 90); doc.text(sc2, PAGE_W - M, M + 6, { align: "right" }); doc.setTextColor(0, 0, 0);
   }
 
+  // ── room, openings and services (K5) ──
+  next("Site");
+  heading(doc, "Room, openings and services");
+  doc.setFontSize(8.5); doc.setTextColor(90, 90, 90);
+  doc.text(t(`Openings as drawn in the design; services are Nooi's proposal from the units. Both to be confirmed at the site measure. Ceiling ${input.plan.ceiling ?? 2800} mm as drawn.`), M, M + 12);
+  doc.setTextColor(0, 0, 0);
+  const ops = openingRows(input);
+  table(doc, M + 20, [
+    { title: "Opening", w: 20 }, { title: "Type", w: 20 }, { title: "Wall", w: 30 }, { title: "From inside corner", w: 34, align: "right" },
+    { title: "Width", w: 20, align: "right" }, { title: "Sill", w: 20, align: "right" }, { title: "Head", w: 20, align: "right" },
+  ], ops.map(op => [op.id, op.type, op.wall, op.from, op.width, op.type === "window" ? op.sill : "-", op.head]), () => next("Site"));
+  const ySv = M + 34 + ops.length * 5;
+  doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.setTextColor(...BRAND); doc.text("Services", M, ySv); doc.setTextColor(0, 0, 0);
+  table(doc, ySv + 8, [
+    { title: "Ref", w: 12 }, { title: "Service", w: 72 }, { title: "Cabinet", w: 20 }, { title: "From run start", w: 26, align: "right" },
+    { title: "Height", w: 16, align: "right" }, { title: "Notes", w: 127 },
+  ], services(input, k).map(sv => [sv.id, sv.label, sv.cabinet, sv.x, sv.height, sv.notes]), () => next("Site"));
+
   // ── schedules ──
   next("Cabinets");
   heading(doc, "Cabinet schedule");
@@ -195,8 +223,25 @@ export function orderPdf(
   ], k.cabinets.map(c => [c.code, c.type, c.label, c.width, c.height, c.depth, c.x, c.fronts.filter(f => f.kind === "door").length,
     c.fronts.filter(f => f.kind === "drawer").length, [c.contents, c.notes].filter(Boolean).join(" ")]), () => next("Cabinets"));
 
+  if (k.finishing.length) {
+    next("End panels and fillers");
+    heading(doc, "End panels, finished sides and fillers");
+    doc.setFontSize(8.5); doc.setTextColor(90, 90, 90);
+    doc.text(t("Line items wherever a cabinet side shows or meets a wall. Run lengths in this pack are cabinets only; these come on top."), M, M + 12);
+    doc.setTextColor(0, 0, 0);
+    table(doc, M + 20, [
+      { title: "Item", w: 26 }, { title: "Kind", w: 26 }, { title: "On / beside", w: 24 }, { title: "Side", w: 14 },
+      { title: "Height", w: 16, align: "right" }, { title: "Depth / width", w: 24, align: "right" }, { title: "T", w: 10, align: "right" }, { title: "Notes", w: 133 },
+    ], k.finishing.map(f => [f.code, f.kind, f.cabinet, f.side, f.height, f.width, f.thickness, f.notes]), () => next("End panels and fillers"));
+  }
+
   next("Factory details");
   heading(doc, "Details for the factory");
+  if (open.length) {
+    doc.setFontSize(9); doc.setTextColor(205, 40, 40);
+    doc.text(t(`DRAFT: still to confirm before production: ${open.join("; ")}.`), PAGE_W - M, M + 6, { align: "right" });
+    doc.setTextColor(0, 0, 0);
+  }
   doc.setFontSize(8.5); doc.setTextColor(90, 90, 90);
   doc.text(t("From the design. \"To confirm\" means the client and the factory agree it; the Excel file has the same list with Chinese labels."), M, M + 12);
   doc.setTextColor(0, 0, 0);
@@ -219,11 +264,17 @@ export function orderPdf(
 
   next("Hardware, worktops, appliances");
   heading(doc, "Hardware");
+  doc.setFontSize(8.5); doc.setTextColor(90, 90, 90);
+  doc.text(t("Totals. The Excel file lists them per cabinet, with a column for your own fittings."), PAGE_W - M, M + 6, { align: "right" });
+  doc.setTextColor(0, 0, 0);
   table(doc, M + 16, [{ title: "Item", w: 110 }, { title: "Finish", w: 30 }, { title: "Qty", w: 15, align: "right" }, { title: "Used in", w: 118 }],
     k.hardware.map(h => [h.item, h.finish, h.qty, h.usedIn.join(", ")]), () => next("Hardware"));
   }
   next("Worktops and appliances");
   heading(doc, "Worktops");
+  doc.setFontSize(8.5); doc.setTextColor(90, 90, 90);
+  doc.text(t(k.worktopBy === "local" ? "By a local fabricator: templated after the cabinets are installed. Sizes for the quote only." : "Made by the factory. Confirm sizes on site before cutting."), PAGE_W - M, M + 6, { align: "right" });
+  doc.setTextColor(0, 0, 0);
   table(doc, M + 16, [
     { title: "Piece", w: 18 }, { title: "Material", w: 36 }, { title: "L x D x T", w: 34 }, { title: "Cut-out", w: 34 },
     { title: "Centre from left", w: 26, align: "right" }, { title: "From front", w: 20, align: "right" }, { title: "Size", w: 24 }, { title: "Notes", w: 81 },
