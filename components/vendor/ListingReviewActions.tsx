@@ -17,6 +17,7 @@ export function listingUiStatus(s: string | null | undefined): ListingUiStatus {
     case "approved": return "live";
     case "rejected": return "changes_requested";
     case "deactivated": return "deactivated";
+    case "draft": return "draft";
     default: return "pending_review";
   }
 }
