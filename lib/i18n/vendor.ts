@@ -61,4 +61,4 @@ export function vendorDate(d: Date | string | number | null | undefined, opts: {
 }
 
 /** How long Nooi takes to review a listing: quoted the same everywhere. */
-export const REVIEW_WORKING_DAYS = 2;
+export { REVIEW_WORKING_DAYS } from "@/lib/listings/review";

@@ -126,7 +126,11 @@ export async function uploadVendorDocument(
       body: formData,
     });
 
-    const data = await res.json();
+    // Vercel answers a body over 4.5 MB with plain text, not JSON
+    const data = await res.json().catch(() => ({
+      success: false,
+      error: res.status === 413 ? "The file is too large to upload (4 MB max). Use a smaller scan or photo." : `File upload failed (${res.status}).`,
+    }));
     if (!res.ok || !data.success) {
       return {
         success: false,

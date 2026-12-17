@@ -6,13 +6,16 @@
  * backend mirrors it onto the storefront).
  */
 
+import { uploadProductFile } from "@/lib/vendor/directUpload";
 import React, { useEffect, useState } from "react";
 import { requestApi } from "@/lib/api/http";
 import { createClient } from "@/utils/supabase/client";
 
 const MAX_BYTES = 2 * 1024 * 1024;
 
-export async function uploadVendorAsset(file: File, assetType: "vendor_logo" | "product_certificate" | "option_swatch"): Promise<string> {
+export async function uploadVendorAsset(file: File, assetType: "vendor_logo" | "product_certificate" | "option_swatch" | "product_image"): Promise<string> {
+  // product photos go straight to storage (Vercel's 4.5 MB request limit)
+  if (assetType === "product_image") return uploadProductFile(file, "image");
   const form = new FormData();
   form.append("file", file);
   form.append("type", "asset");

@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { notifyAdmins } from "@/app/api/_lib/notify";
+import { fxNow, getCategoryInfo, insertListing, vendorGate } from "./_shared";
+import { REVIEW_WORKING_DAYS } from "@/lib/listings/review";
+import { isRealPhoto } from "@/lib/listings/photos";
+import { bigPriceChange, priceChangePercent } from "@/lib/listings/priceChange";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { resolveVendorUser } from "@/app/api/vendor/_utils/auth";
 import { cleanExtras, cleanCategories, cleanCertificates, cleanPatents, cleanOrigin, cleanShipsTo, listingCategory } from "@/lib/listings/extras";
@@ -8,95 +12,6 @@ import { cleanOptionGroups, cleanPricing } from "@/lib/listings/configure";
 import { cleanHsCode, cleanMoq, cleanPackaging } from "@/lib/listings/factoryDetails";
 import { cleanDims } from "@/lib/listings/size";
 import { cleanFx, currencyOf, formatVendorMoney, fromSar, fxFactor, mapOptionPrices, toSar } from "@/lib/listings/fx";
-
-/** The rate Nooi prices listings with today (platform_settings, admin Settings). */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function fxNow(adminClient: any) {
-  const { data } = await adminClient.from("platform_settings").select("fx_rates, fx_buffer_percent").eq("id", 1).maybeSingle();
-  return cleanFx({ rates: data?.fx_rates, buffer_percent: data?.fx_buffer_percent });
-}
-import { cleanDraftDrawings, cleanSizeNote, cleanSizeRanges } from "@/lib/listings/factory";
-import { bigPriceChange, priceChangePercent } from "@/lib/listings/priceChange";
-
-import { isRealPhoto } from "@/lib/listings/photos";
-/** The form's category → furniture type, grouping and default 3D model (lib/listings/extras). */
-function getCategoryInfo(rawCat: string) {
-  const c = listingCategory(rawCat);
-  if (c) return { typeId: c.type, category: c.group.toLowerCase(), canvasModelId: c.model };
-  return { typeId: "armchair", category: "seating", canvasModelId: "armchair" };
-}
-
-const PHOTO_SIDES = ["front", "left", "back", "right"];
-
-/** Keep only known sides, one photo per side, and only this listing's photos. */
-function cleanPhotoViews(raw: unknown, images: unknown): { view: string; url: string }[] | undefined {
-  if (!Array.isArray(raw) || !Array.isArray(images)) return undefined;
-  const own = new Set(images.filter((u): u is string => typeof u === "string"));
-  const seen = new Set<string>();
-  const out: { view: string; url: string }[] = [];
-  for (const r of raw) {
-    const view = String((r as { view?: unknown })?.view ?? "");
-    const url = String((r as { url?: unknown })?.url ?? "");
-    if (!PHOTO_SIDES.includes(view) || !own.has(url) || seen.has(view)) continue;
-    seen.add(view);
-    out.push({ view, url });
-  }
-  return out.length ? out : undefined;
-}
-
-/** Width/depth/height in cm (lib/listings/size): 1–600 cm, or up to 20 m when the vendor confirmed. */
-function cleanDimensions(raw: unknown, confirmed = false): { width: number; depth: number; height: number } | null {
-  return cleanDims(raw, confirmed);
-}
-
-async function generateUniqueSku(
-  adminClient: any,
-  rawSku: string | undefined,
-  title: string,
-  index: number,
-  usedInBatch: Set<string>
-): Promise<string> {
-  const sanitize = (s: string) =>
-    (s || "")
-      .trim()
-      .toUpperCase()
-      .replace(/[^A-Z0-9_-]/g, "");
-
-  let base = sanitize(rawSku || "");
-  if (!base) {
-    const titleSnippet = sanitize(title).slice(0, 4) || "PRD";
-    const randPart = Math.random().toString(36).substring(2, 6).toUpperCase();
-    base = `${titleSnippet}-${randPart}-${index + 1}`;
-  }
-
-  let candidate = base;
-  let attempts = 0;
-
-  while (attempts < 25) {
-    if (!usedInBatch.has(candidate)) {
-      const { data } = await adminClient
-        .from("product_variants")
-        .select("id")
-        .eq("sku", candidate)
-        .maybeSingle();
-
-      if (!data) {
-        usedInBatch.add(candidate);
-        return candidate;
-      }
-    }
-
-    // Collision occurred: append a short disambiguating hash
-    const suffix = Math.random().toString(36).substring(2, 6).toUpperCase();
-    candidate = `${base}-${suffix}`;
-    attempts++;
-  }
-
-  // Fallback to timestamp + random
-  const fallback = `${base}-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 1000)}`;
-  usedInBatch.add(fallback);
-  return fallback;
-}
 
 export async function GET(req: Request) {
   try {
@@ -284,229 +199,12 @@ export async function POST(req: Request) {
       );
     }
 
-    // 1. Verify or initialize vendor profile.
-    const { data: vendorProfile, error: vpErr } = await adminClient
-      .from("vendor_profiles")
-      .select("status, business_name, store_name, business_email")
-      .eq("id", userId)
-      .maybeSingle();
-
-    if (vpErr) {
-      console.error("[Vendor Listings POST] vendor_profiles lookup failed:", vpErr.message);
-      return NextResponse.json(
-        { success: false, error: "Could not verify your vendor account." },
-        { status: 500 }
-      );
-    }
-
-    // Only an approved vendor can list. This route used to create an approved
-    // profile on the fly, and to approve a pending application on the spot
-    // ("so product can be listed immediately") — which let anyone skip vendor
-    // review by posting a listing. Approval belongs to admins only.
-    if (!vendorProfile) {
-      return NextResponse.json(
-        { success: false, error: "Finish your vendor application before creating listings." },
-        { status: 403 }
-      );
-    }
-    if (vendorProfile.status === "pending" || vendorProfile.status === "draft") {
-      return NextResponse.json(
-        { success: false, error: "Your vendor application is still being reviewed. You can add listings once it's approved." },
-        { status: 403 }
-      );
-    } else if (vendorProfile.status === "rejected" || vendorProfile.status === "suspended") {
-      const reason =
-        vendorProfile.status === "rejected"
-          ? "Your vendor application was not approved."
-          : "Your vendor account is suspended.";
-      return NextResponse.json({ success: false, error: reason }, { status: 403 });
-    }
-
-    // 1b. The vendor (or factory) agreement, current version. Recorded by the
-    //     dashboard's TermsGate; a missing table lets the listing through.
-    {
-      const { data: signed, error: termsErr } = await adminClient
-        .from("terms_acceptances")
-        .select("id")
-        .eq("user_id", userId)
-        .eq("document", "vendor_agreement")
-        .eq("version", TERMS_VERSIONS.vendor_agreement)
-        .limit(1);
-      if (!termsErr && (!signed || signed.length === 0)) {
-        return NextResponse.json(
-          { success: false, code: "TERMS_REQUIRED", error: "Please accept the current Vendor & Factory Agreement before adding listings." },
-          { status: 428 }
-        );
-      }
-    }
-
-    // 2. The storefront. decide_vendor_application creates one at approval, so
-    //    an approved vendor normally has it already. The fallback stays for
-    //    vendors approved before that function existed — it is a backstop, not
-    //    the usual path, and it can only run for someone already approved.
-    let { data: retailer } = await adminClient
-      .from("retailers")
-      .select("id, name")
-      .eq("vendor_id", userId)
-      .maybeSingle();
-
-    if (!retailer) {
-      const retailerName =
-        vendorProfile?.store_name || vendorProfile?.business_name || "Vendor Store";
-      const { data: newRetailer, error: retErr } = await adminClient
-        .from("retailers")
-        .insert({
-          name: retailerName,
-          vendor_id: userId,
-          api_adapter_type: "self_serve",
-          commission_rate: 10.0,
-        })
-        .select("id, name")
-        .single();
-
-      if (retErr) {
-        console.error("[Vendor Listings POST] Failed to create retailer:", retErr.message);
-        return NextResponse.json(
-          { success: false, error: `Failed to link vendor storefront: ${retErr.message}` },
-          { status: 500 }
-        );
-      }
-      retailer = newRetailer;
-    }
-
-    // Size: never guess. An 18 m "table" (mm typed as cm) is refused unless confirmed.
-    const dims = dimensions_cm === undefined ? null : cleanDimensions(dimensions_cm, body.size_confirmed === true);
-    if (dimensions_cm !== undefined && !dims) {
-      return NextResponse.json({ success: false, error: "Check the size: each side must be 1–600 cm (tick the confirmation for larger pieces)." }, { status: 400 });
-    }
-
-    // 2. Map category to taxonomy
-    const { typeId, category: catGroup, canvasModelId } = getCategoryInfo(category);
-    // The vendor enters prices in its own currency; shoppers pay SAR at
-    // Nooi's fixed rate (lib/listings/fx). The factor is kept on the listing.
-    const currency = currencyOf(body.currency);
-    const factor = fxFactor(currency, await fxNow(adminClient));
-    const vendorPrice = parseFloat(price) || 0;
-    const parsedPrice = toSar(vendorPrice, factor);
-    const leadDays =
-      type === "In stock"
-        ? 3
-        : Math.max(7, (parseInt(stock, 10) || 4) * 7);
-
-    const { data: newProduct, error: prodErr } = await adminClient
-      .from("products")
-      .insert({
-        retailer_id: retailer.id,
-        canvas_model_id: canvasModelId,
-        type_id: typeId,
-        title: title.trim(),
-        description: description || `Handcrafted ${title.trim()} by ${retailer.name}.`,
-        category: catGroup,
-        tags: [catGroup, typeId, (category || "").toLowerCase()],
-        base_price: parsedPrice,
-        lead_time_days: leadDays,
-        // is_returnable drives the return-eligibility check in orders/[id]/page.tsx
-        // and the order confirmation email. Made-to-order and custom sizes are
-        // non-returnable by design; In stock items follow the standard window.
-        is_returnable: Boolean(is_returnable),
-        // More categories, certificates, patents, origin, ships-to (lib/listings/extras).
-        ...cleanExtras(category, body),
-        // per piece / per metre of width, and shopper options (lib/listings/configure)
-        ...cleanPricing(body, dims?.width ?? null),
-        options: mapOptionPrices(cleanOptionGroups(body.options), (n) => toSar(n, factor)),
-        currency,
-        fx_factor: factor,
-        // Minimum order, packing and HS code (lib/listings/factoryDetails).
-        min_order_qty: cleanMoq(body.min_order_qty),
-        packaging: cleanPackaging(body.packaging),
-        hs_code: cleanHsCode(body.hs_code),
-        // Made-to-measure guidance and the vendor's drawings (lib/listings/factory):
-        // size ranges and a note shoppers see as guidance; drawings stay private.
-        size_ranges: cleanSizeRanges(body.size_ranges),
-        size_note: cleanSizeNote(body.size_note),
-        drawings: cleanDraftDrawings(body.drawings, userId),
-        // Hidden from shoppers until a Nooi admin approves it (/admin/listings).
-        listing_status: "pending",
-        submitted_at: new Date().toISOString(),
-        specs_json: {
-          kind: type || "Made to order",
-          stock: stock || "4",
-          model_url: model_url || undefined,
-          has_3d: Boolean(model_url),
-          // Which photo shows which side — the 3D model is built from these.
-          photo_views: cleanPhotoViews(photo_views, images),
-          published_immediately: false,
-        },
-      })
-      .select()
-      .single();
-
-    if (prodErr) {
-      console.error("[Vendor Listings POST] Product insert error:", prodErr.message);
-      return NextResponse.json(
-        { success: false, error: `Failed to publish product: ${prodErr.message}` },
-        { status: 500 }
-      );
-    }
-
-    // 4. Insert variants with guaranteed unique SKUs
-    const validVariants =
-      Array.isArray(variants) && variants.length > 0
-        ? variants
-        : [{ id: "1", name: "Standard", sku: "", stock: stock || "10" }];
-
-    const usedInBatch = new Set<string>();
-    const variantRows = [];
-
-    for (let idx = 0; idx < validVariants.length; idx++) {
-      const v = validVariants[idx];
-      const vSku = await generateUniqueSku(
-        adminClient,
-        v.sku,
-        title,
-        idx,
-        usedInBatch
-      );
-
-      const vStock =
-        type === "In stock"
-          ? parseInt(v.stock || stock || "10", 10) || 10
-          : 99;
-
-      // no stock placeholder pictures (client brief bug #17)
-      const validImgs = Array.isArray(images) ? images.filter(isRealPhoto) : [];
-
-      variantRows.push({
-        product_id: newProduct.id,
-        sku: vSku,
-        color: v.name || "Standard",
-        material: "Wood / Fabric",
-        // The canvas places the 3D model at exactly this size.
-        dimensions_cm: dims ?? { width: 120, height: 75, depth: 80 },
-        stock_quantity: vStock,
-        price: parsedPrice,
-        images: validImgs,
-        is_active: true,
-      });
-    }
-
-    const { data: createdVariants, error: varErr } = await adminClient
-      .from("product_variants")
-      .insert(variantRows)
-      .select();
-
-    if (varErr) {
-      // A product with no variants has no price, no stock and no SKU — it
-      // cannot be bought, and it renders as a broken card in the marketplace.
-      // Reporting success here would leave the vendor believing they had
-      // listed something sellable.
-      console.error("[Vendor Listings POST] Variant insert failed:", varErr.message);
-      await adminClient.from("products").delete().eq("id", newProduct.id);
-      return NextResponse.json(
-        { success: false, error: `Could not create product options: ${varErr.message}` },
-        { status: 500 }
-      );
-    }
+    const gate = await vendorGate(adminClient, userId);
+    if ("error" in gate) return NextResponse.json({ success: false, error: gate.error, ...(gate.code ? { code: gate.code } : {}) }, { status: gate.status });
+    const { retailer } = gate;
+    const made = await insertListing(adminClient, retailer, userId, body, { status: "pending" });
+    if ("error" in made) return NextResponse.json({ success: false, error: made.error }, { status: made.status });
+    const { product: newProduct, variants: createdVariants } = made;
 
     await notifyAdmins(adminClient, {
       title: `New listing to review: ${newProduct.title}`,
@@ -517,10 +215,10 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       success: true,
-      message: "Listing submitted. Nooi reviews new listings within 1 business day.",
+      message: `Listing submitted. Nooi reviews new listings within ${REVIEW_WORKING_DAYS} working days.`,
       product: {
         ...newProduct,
-        variants: createdVariants || variantRows,
+        variants: createdVariants,
         retailer,
       },
     });
@@ -603,7 +301,7 @@ const idsFrom = (body: { ids?: unknown; id?: unknown }): string[] =>
 
 /** listing_status → what the vendor dashboard shows (same mapping as ListingReviewActions). */
 const uiStatus = (s: string) =>
-  s === "approved" ? "live" : s === "rejected" ? "changes_requested" : s === "deactivated" ? "deactivated" : "pending_review";
+  s === "approved" ? "live" : s === "rejected" ? "changes_requested" : s === "deactivated" ? "deactivated" : s === "draft" ? "draft" : "pending_review";
 
 export async function PATCH(req: Request) {
   try {
@@ -615,17 +313,54 @@ export async function PATCH(req: Request) {
     const ids = idsFrom(body);
     const action = String(body.action || "unlist");
     if (ids.length === 0) return NextResponse.json({ success: false, error: "No product IDs specified" }, { status: 400 });
-    if (!["unlist", "deactivate", "relist", "toggle_unlist", "resubmit", "edit"].includes(action)) {
+    if (!["unlist", "deactivate", "relist", "toggle_unlist", "resubmit", "edit", "submit", "photos"].includes(action)) {
       return NextResponse.json({ success: false, error: "Unknown action" }, { status: 400 });
     }
 
     const listings = await ownListings(adminClient, userId, ids);
     if (listings.length === 0) return NextResponse.json({ success: false, error: "Listing not found." }, { status: 404 });
 
+    // ── drafts (Excel import, M18) ──────────────────────────────────────────
+    // photos: add the photos a draft (or a listing sent back) was missing.
+    // submit: send drafts to Nooi's review; each needs at least one photo.
+    const photosOf = async (productIds: string[]) => {
+      const { data } = await adminClient.from("product_variants").select("product_id, images").in("product_id", productIds);
+      const out = new Map<string, string[]>();
+      for (const v of (data || []) as { product_id: string; images: unknown }[]) {
+        const imgs = (Array.isArray(v.images) ? v.images : []).map(i => (typeof i === "string" ? i : (i as { url?: string })?.url || "")).filter(isRealPhoto);
+        out.set(v.product_id, [...(out.get(v.product_id) ?? []), ...imgs]);
+      }
+      return out;
+    };
+    if (action === "photos") {
+      const p = listings[0];
+      if (!["draft", "rejected"].includes(p.listing_status)) {
+        return NextResponse.json({ success: false, error: "Photos can be changed here on drafts and on listings sent back for changes." }, { status: 409 });
+      }
+      const images = (Array.isArray(body.images) ? body.images : []).filter((u: unknown): u is string => typeof u === "string" && isRealPhoto(u)).slice(0, 12);
+      const { error } = await adminClient.from("product_variants").update({ images }).eq("product_id", p.id);
+      if (error) return NextResponse.json({ success: false, error: error.message }, { status: 400 });
+      return NextResponse.json({ success: true, products: [{ id: p.id, status: uiStatus(p.listing_status), listing_status: p.listing_status }], images, message: "Photos saved." });
+    }
+    if (action === "submit" && !listings.some(p => p.listing_status === "draft")) {
+      return NextResponse.json({ success: false, error: "Only drafts can be submitted." }, { status: 409 });
+    }
+    if (["submit", "resubmit", "edit"].includes(action) && listings.some(p => p.listing_status === "draft")) {
+      const drafts = listings.filter(p => p.listing_status === "draft");
+      const photos = await photosOf(drafts.map(p => p.id));
+      const missing = drafts.filter(p => !(photos.get(p.id)?.length));
+      if (missing.length) {
+        return NextResponse.json({
+          success: false, code: "PHOTOS_REQUIRED", missing: missing.map(p => p.id),
+          error: missing.length === 1 ? `Add at least one photo to "${missing[0].title}" before sending it for review.` : `Add at least one photo to ${missing.length} drafts before sending them for review.`,
+        }, { status: 400 });
+      }
+    }
+
     // Edits (resubmit only, one listing at a time)
     const edits: Record<string, unknown> = {};
     let newPrice = NaN;
-    if (action === "resubmit" || action === "edit") {
+    if (action === "resubmit" || action === "edit" || action === "submit") {
       if (typeof body.title === "string" && body.title.trim()) edits.title = body.title.trim().slice(0, 140);
       if (typeof body.description === "string" && body.description.trim()) edits.description = body.description.trim().slice(0, 4000);
       if (body.categories !== undefined) edits.categories = cleanCategories(null, body.categories);
@@ -657,14 +392,18 @@ export async function PATCH(req: Request) {
       const wantsUnlist = action === "unlist" || action === "deactivate" || (action === "toggle_unlist" && cur !== "deactivated");
       const wantsRelist = action === "relist" || (action === "toggle_unlist" && cur === "deactivated");
 
-      if (wantsUnlist) {
+      if (action === "submit") {
+        next = cur === "draft" ? "pending" : cur;
+      } else if (wantsUnlist) {
         if (cur === "approved" || cur === "pending") {
           next = "deactivated";
           specs.unlisted_by_vendor = true;
           specs.status_before_unlist = cur;
         }
       } else if (wantsRelist) {
-        if (cur === "deactivated") {
+        if (cur === "draft") {
+          // a draft is not on sale: relisting it does nothing
+        } else if (cur === "deactivated") {
           // Back to how it was if the vendor took it down; otherwise (an
           // admin took it down) it has to be reviewed again.
           next = specs.unlisted_by_vendor && !p.review_note && specs.status_before_unlist === "approved" ? "approved" : "pending";
@@ -716,8 +455,8 @@ export async function PATCH(req: Request) {
     // Back in Nooi's review queue.
     if (toReview.length) {
       await notifyAdmins(adminClient, {
-        title: toReview.length === 1 ? `Listing resubmitted: ${toReview[0].title}` : `${toReview.length} listings to review`,
-        message: "A vendor sent a listing back for review.",
+        title: toReview.length === 1 ? `${action === "submit" ? "New listing to review" : "Listing resubmitted"}: ${toReview[0].title}` : `${toReview.length} listings to review`,
+        message: action === "submit" ? "A vendor sent imported listings for review." : "A vendor sent a listing back for review.",
         type: "admin",
         link: toReview.length === 1 ? `/admin/listings?id=${toReview[0].id}` : "/admin/listings",
       });

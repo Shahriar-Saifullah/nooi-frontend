@@ -10,6 +10,9 @@ import PayoutAccountForm from "@/components/vendor/settings/PayoutAccountForm";
 import VendorSupportPanel from "@/components/support/SupportCenter";
 import NotificationBell from "@/components/NotificationBell";
 import ListingReviewActions, { listingUiStatus } from "@/components/vendor/ListingReviewActions";
+import BulkImportModal from "@/components/vendor/BulkImportModal";
+import { uploadProductFile } from "@/lib/vendor/directUpload";
+import DraftActions, { patchListings } from "@/components/vendor/DraftActions";
 import ListingExtrasFields from "@/components/vendor/ListingExtrasFields";
 import ListingFactoryFields from "@/components/vendor/ListingFactoryFields";
 import ListingDrawingsSection from "@/components/factory/ListingDrawingsSection";
@@ -275,6 +278,8 @@ export default function VendorDashboardView({
   const [vendorCountryCode, setVendorCountryCode] = useState("SA");
   // Nooi's fixed rates and this vendor's commission (lib/listings/fx)
   const [vendorFx, setVendorFx] = useState<VendorSettings["fx"] | null>(null);
+  // Excel import (client brief M18)
+  const [importOpen, setImportOpen] = useState(false);
   const [commissionRate, setCommissionRate] = useState<number | null>(null);
   const [nlCurrency, setNlCurrency] = useState<Currency>("SAR");
   useEffect(() => {
@@ -1212,42 +1217,14 @@ export default function VendorDashboardView({
       const file = fileList[i];
       const slotId = newSlots[i].id;
       try {
-        const formData = new FormData();
-        formData.append("file", file);
-        formData.append("type", "asset");
-        formData.append("assetType", "product_image");
-        if (accountData.workEmail) {
-          formData.append("workEmail", accountData.workEmail);
-        }
-
-        const res = await fetch("/api/vendor/upload", {
-          method: "POST",
-          body: formData,
-        });
-
-        const data = await res.json();
-        if (res.ok && data.success && data.url) {
-          setNlImages((prev) =>
-            prev.map((slot) =>
-              slot.id === slotId
-                ? { ...slot, url: data.url, isUploading: false }
-                : slot
-            )
-          );
-        } else {
-          setNlImages((prev) =>
-            prev.map((slot) =>
-              slot.id === slotId
-                ? { ...slot, isUploading: false, error: data.error || "Upload failed" }
-                : slot
-            )
-          );
-        }
+        // straight to storage: phone photos are often over Vercel's 4.5 MB request limit
+        const url = await uploadProductFile(file, "image");
+        setNlImages((prev) => prev.map((slot) => (slot.id === slotId ? { ...slot, url, isUploading: false } : slot)));
       } catch (err: any) {
         setNlImages((prev) =>
           prev.map((slot) =>
             slot.id === slotId
-              ? { ...slot, isUploading: false, error: err?.message || "Upload error" }
+              ? { ...slot, isUploading: false, error: tr(err?.message || "Upload error") }
               : slot
           )
         );
@@ -1270,34 +1247,12 @@ export default function VendorDashboardView({
     });
 
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("type", "asset");
-      formData.append("assetType", "product_model");
-      if (accountData.workEmail) {
-        formData.append("workEmail", accountData.workEmail);
-      }
-
-      const res = await fetch("/api/vendor/upload", {
-        method: "POST",
-        body: formData,
-      });
-
-      const data = await res.json();
-      if (res.ok && data.success && data.url) {
-        setNlModel({
-          url: data.url,
-          name: file.name,
-          size: file.size,
-          isUploading: false,
-        });
-      } else {
-        setNlModel(null);
-        setNlErr(data.error || "Failed to upload 3D model file.");
-      }
+      // straight to storage: a .glb is usually over Vercel's 4.5 MB request limit
+      const url = await uploadProductFile(file, "model");
+      setNlModel({ url, name: file.name, size: file.size, isUploading: false });
     } catch (err: any) {
       setNlModel(null);
-      setNlErr(err?.message || "3D model upload failed.");
+      setNlErr(tr(err?.message || "3D model upload failed."));
     }
   };
 
@@ -2960,17 +2915,37 @@ export default function VendorDashboardView({
                   <div>
                     <h1 style={{ fontSize: "24px", fontWeight: 600, margin: 0, color: "#101212" }}>{tr("Products")}</h1>
                     <p style={{ margin: "2px 0 0", color: "#646968", fontSize: "14px" }}>
-                      Title, photo and description edits go to Nooi for review (usually within 2 working days). A new price on a live product
-                      applies to new orders straight away; orders already placed keep their price, and Nooi is told about changes over 15%.
+                      {tr("Title, photo and description edits go to Nooi for review (usually within {n} working days). A new price on a live product applies to new orders straight away; orders already placed keep their price, and Nooi is told about changes over 15%.").replace("{n}", String(REVIEW_WORKING_DAYS))}
                     </p>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                    <button type="button" style={{ background: "#FFFFFF", color: "#343837", border: "1px solid #D5DBDA", borderRadius: "8px", padding: "9px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
-                      {tr("Upload spreadsheet")}
+                    {prodTab === "draft" && (() => {
+                      const ready = products.filter(p => p.status === "draft" && p.images.length > 0 && /^[0-9a-f-]{36}$/i.test(p.id));
+                      if (!ready.length) return null;
+                      return (
+                        <button type="button" onClick={async () => {
+                          try {
+                            await patchListings({ ids: ready.map(p => p.id), action: "submit" });
+                            const sent = new Set(ready.map(p => p.id));
+                            setProducts(prev => prev.map(x => (sent.has(x.id) ? { ...x, status: "pending_review", submittedAt: new Date(), updatedAt: new Date() } : x)));
+                            showToast(tr("{n} listings sent to Nooi for review.").replace("{n}", String(ready.length)));
+                          } catch (e) { showToast(tr(e instanceof Error ? e.message : "Could not update the listing.")); }
+                        }}
+                          style={{ background: "#FFFFFF", color: "#004643", border: "1px solid #004643", borderRadius: "8px", padding: "9px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
+                          {tr("Send {n} drafts with photos for review").replace("{n}", String(ready.length))}
+                        </button>
+                      );
+                    })()}
+                    <button type="button" onClick={() => setImportOpen(true)} style={{ background: "#FFFFFF", color: "#343837", border: "1px solid #D5DBDA", borderRadius: "8px", padding: "9px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
+                      {tr("Import from Excel")}
                     </button>
                     <button type="button" onClick={handleOpenNewListing} style={{ background: "#004643", color: "#FFFFFF", border: "none", borderRadius: "8px", padding: "9px 14px", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}>
-                      + New listing
+                      + {tr("New listing")}
                     </button>
+                    {importOpen && (
+                      <BulkImportModal currency={nlCurrency} onClose={() => setImportOpen(false)}
+                        onImported={(n) => { void syncVendorListingsAndOrders(); setProdTab("draft"); showToast(tr("{n} draft listings imported.").replace("{n}", String(n))); }} />
+                    )}
                   </div>
                 </div>
 
@@ -3230,6 +3205,18 @@ export default function VendorDashboardView({
                           )}
                         </div>
                       </div>
+                    {p.status === "draft" && /^[0-9a-f-]{36}$/i.test(p.id) && (
+                      <DraftActions product={{ id: p.id, images: p.images }}
+                        onChanged={(next) => {
+                          setProducts((prev) => prev.map((x) => x.id === p.id ? {
+                            ...x,
+                            ...(next.images ? { images: next.images, imgCount: next.images.length } : {}),
+                            ...(next.status ? { status: next.status, submittedAt: new Date() } : {}),
+                            updatedAt: new Date(),
+                          } : x));
+                          if (next.status) showToast(tr("Sent to Nooi for review."));
+                        }} />
+                    )}
                     {(p.status === "changes_requested" || (p.status === "deactivated" && p.reviewNote)) && (
                       <ListingReviewActions
                         product={{ id: p.id, title: p.title, price: p.price, status: p.status, reviewNote: p.reviewNote ?? null }}
