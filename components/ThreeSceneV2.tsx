@@ -3421,7 +3421,11 @@ function SceneContent({
 
       {kitchen && (kitchen.data.runs.length > 0 || kitchen.editing) && (
         <KitchenLayer kitchen={kitchen} walls={rfWalls} openings={openings as PlanOpening[]}
-          size={kitchenSize} rooms={kitchenRooms} />
+          size={kitchenSize} rooms={kitchenRooms}
+          wallTop={(wi) => {
+            const key = rfWalls[wi]?.id ?? `wi${wi}`;
+            return heights.wall(key) * (wallCutScale.get(key) ?? 1);
+          }} />
       )}
 
       {openingEdit && !insideMode && (
