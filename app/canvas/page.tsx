@@ -553,6 +553,10 @@ export default function CanvasPage() {
   // Kitchen builder: cabinet runs along walls (lib/kitchen). `kitchenLoaded`
   // keeps an early save from wiping a kitchen that hasn't loaded yet.
   const [kitchen, setKitchen] = useState<KitchenData>({ runs: [], style: DEFAULT_KITCHEN_STYLE });
+  // The kitchen as of the last change, ahead of the re-render: quick clicks
+  // in a row must each build on the unit placed by the click before.
+  const kitchenNow = useRef(kitchen);
+  useEffect(() => { kitchenNow.current = kitchen; }, [kitchen]);
   const kitchenLoaded = useRef(false);
   // Per-room floor finish. Keyed by room id, saved alongside the wall ones.
   const [floorSurfaces, setFloorSurfaces] = useState<Record<string, string>>({});
@@ -1720,8 +1724,10 @@ export default function CanvasPage() {
 
   const kitchenAddAt = (wallIndex: number, side: 1 | -1, along: number) => {
     if (!kitchenAdd) return;
-    const res = addModuleAt({ data: kitchen, kind: kitchenAdd, ...kitchenCtx, wallIndex, side, along });
+    const cur = kitchenNow.current;
+    const res = addModuleAt({ data: cur, kind: kitchenAdd, ...kitchenCtx, wallIndex, side, along });
     if ("error" in res) { noRoomToast(res.error); return; }
+    kitchenNow.current = { ...cur, runs: res.runs };
     setKitchen(k => ({ ...k, runs: res.runs }));
     setKitchenSel({ runId: res.runId, index: res.index });
   };

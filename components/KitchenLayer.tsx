@@ -86,18 +86,22 @@ function inRooms(x: number, z: number, rooms: [number, number][][]) {
 }
 
 export default function KitchenLayer({
-  kitchen, walls, size, openings, rooms,
+  kitchen, walls, size, openings, rooms, wallTop,
 }: {
   kitchen: KitchenSceneProps; walls: (PlanWallLike & { id?: string })[];
   size: { totalW: number; totalD: number }; openings: PlanOpening[];
   /** room outlines, scene metres — which face of a wall is indoors */
   rooms: [number, number][][];
+  /** how high wall `wi` stands right now (metres), after the cutaway has
+   *  lowered it. Without it a cut wall's invisible upper part catches clicks
+   *  meant for the wall behind it. */
+  wallTop?: (wi: number) => number;
 }) {
   const get = useThree(st => st.get);
   const { data, editing, addKind, selected } = kitchen;
   const [ghost, setGhost] = useState<{ x: number; z: number; rotation: number; w: number; d: number; h: number; ok: boolean } | null>(null);
-  const latest = useRef({ kitchen, walls, size, openings, rooms });
-  useEffect(() => { latest.current = { kitchen, walls, size, openings, rooms }; });
+  const latest = useRef({ kitchen, walls, size, openings, rooms, wallTop });
+  useEffect(() => { latest.current = { kitchen, walls, size, openings, rooms, wallTop }; });
 
   useEffect(() => {
     if (!editing) return;
@@ -112,30 +116,50 @@ export default function KitchenLayer({
       const r = el.getBoundingClientRect();
       ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -(((e.clientY - r.top) / r.height) * 2 - 1)), get().camera);
     };
+    const floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
     /** the wall face under the pointer: which wall, which side, where along it */
     const wallHit = () => {
       const L = latest.current;
       let best: { wi: number; side: 1 | -1; along: number; dist: number } | null = null;
-      L.walls.forEach((w, wi) => {
-        const ln = wallLine(w, wi, L.size);
-        if (ln.horiz) box.set(new THREE.Vector3(ln.a0 - ln.t / 2, 0, ln.c - ln.t / 2), new THREE.Vector3(ln.a1 + ln.t / 2, 2.8, ln.c + ln.t / 2));
-        else box.set(new THREE.Vector3(ln.c - ln.t / 2, 0, ln.a0 - ln.t / 2), new THREE.Vector3(ln.c + ln.t / 2, 2.8, ln.a1 + ln.t / 2));
-        if (!ray.ray.intersectBox(box, v)) return;
-        const dist = v.distanceTo(ray.ray.origin);
+      const indoorSide = (ln: ReturnType<typeof wallLine>, along: number, fallback: 1 | -1): 1 | -1 => {
         // Cabinets go on the indoor face. An outer wall has one; between
-        // two rooms, the face the camera looks at.
-        const along = ln.horiz ? v.x : v.z;
+        // two rooms, the face the camera (or the pointer) is on.
         const probe = (sd: 1 | -1) => {
           const cross = ln.c + sd * (ln.t / 2 + 0.3);
           return ln.horiz ? inRooms(along, cross, L.rooms) : inRooms(cross, along, L.rooms);
         };
-        const camCross = ln.horiz ? ray.ray.origin.z : ray.ray.origin.x;
-        const camSide: 1 | -1 = camCross >= ln.c ? 1 : -1;
         const pos = probe(1), neg = probe(-1);
-        const side: 1 | -1 = pos && !neg ? 1 : neg && !pos ? -1 : camSide;
-        if (!best || dist < best.dist) best = { wi, side, along: ln.horiz ? v.x : v.z, dist };
+        return pos && !neg ? 1 : neg && !pos ? -1 : fallback;
+      };
+      L.walls.forEach((w, wi) => {
+        const ln = wallLine(w, wi, L.size);
+        // only the part of the wall that is actually drawn (a cut wall is a low ledge)
+        const top = Math.max(0.05, L.wallTop ? L.wallTop(wi) : 2.8);
+        if (ln.horiz) box.set(new THREE.Vector3(ln.a0 - ln.t / 2, 0, ln.c - ln.t / 2), new THREE.Vector3(ln.a1 + ln.t / 2, top, ln.c + ln.t / 2));
+        else box.set(new THREE.Vector3(ln.c - ln.t / 2, 0, ln.a0 - ln.t / 2), new THREE.Vector3(ln.c + ln.t / 2, top, ln.a1 + ln.t / 2));
+        if (!ray.ray.intersectBox(box, v)) return;
+        const dist = v.distanceTo(ray.ray.origin);
+        const along = ln.horiz ? v.x : v.z;
+        const camCross = ln.horiz ? ray.ray.origin.z : ray.ray.origin.x;
+        const side = indoorSide(ln, along, camCross >= ln.c ? 1 : -1);
+        if (!best || dist < best.dist) best = { wi, side, along, dist };
       });
-      return best as { wi: number; side: 1 | -1; along: number; dist: number } | null;
+      if (best) return best as { wi: number; side: 1 | -1; along: number; dist: number };
+      // Missed every wall (pointer on the floor just in front of one, or on a
+      // thin top edge): use the wall nearest where the pointer meets the
+      // floor, if it is close, on the side the pointer is on.
+      if (!ray.ray.intersectPlane(floor, v)) return null;
+      let near: { wi: number; side: 1 | -1; along: number; dist: number } | null = null;
+      L.walls.forEach((w, wi) => {
+        const ln = wallLine(w, wi, L.size);
+        const along = ln.horiz ? v.x : v.z, across = ln.horiz ? v.z : v.x;
+        const out = Math.max(0, ln.a0 - along, along - ln.a1);
+        const d = Math.hypot(out, Math.max(0, Math.abs(across - ln.c) - ln.t / 2));
+        if (d > 0.6 || (near && d >= near.dist)) return;
+        const clamped = Math.min(ln.a1, Math.max(ln.a0, along));
+        near = { wi, side: indoorSide(ln, clamped, across >= ln.c ? 1 : -1), along: clamped, dist: d };
+      });
+      return near as { wi: number; side: 1 | -1; along: number; dist: number } | null;
     };
     /** where a new unit would land, and whether it fits */
     const proposal = (kind: ModuleKind) => {
