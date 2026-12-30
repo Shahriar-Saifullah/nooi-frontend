@@ -1782,28 +1782,37 @@ export default function CanvasPage() {
   // hob clearances (K8): checked with the same code the order pack uses
   const [kitchenHob, setKitchenHob] = useState<HobProblem[]>([]);
   const [kitchenFinishing, setKitchenFinishing] = useState<{ endPanels: number; fillers: number } | undefined>(undefined);
+  const planW = openingPlanSize.totalW, planD = openingPlanSize.totalD;
   useEffect(() => {
     if (!kitchenEdit || !kitchen.runs.length) return;
     let alive = true;
     Promise.all([import("@/lib/production/placement"), import("@/lib/production/corners"), import("@/lib/production/ends"), import("@/lib/production/parts"), import("@/lib/production/rules")])
       .then(([{ placeKitchen }, { blockedFronts }, { runEnds }, { kitchenParts }, { rulesById }]) => {
         if (!alive) return;
-        const input = placeKitchen({ kitchen, walls: kitchenCtx.walls, size: openingPlanSize, openings, order: { orderNo: "", client: "", project: "", date: "" } });
-        setKitchenCorners(blockedFronts(input));
+        const input = placeKitchen({ kitchen, walls: kitchenCtx.walls, size: { totalW: planW, totalD: planD }, openings, order: { orderNo: "", client: "", project: "", date: "" } });
+        // Only store results that changed: a fresh-but-equal array would
+        // re-render the page for nothing.
+        const same = <T,>(a: T, b: T) => JSON.stringify(a) === JSON.stringify(b);
+        const corners = blockedFronts(input);
+        setKitchenCorners(prev => (same(prev, corners) ? prev : corners));
         const ends = runEnds(input);
-        setKitchenHob(hobProblems(input.runs, (ri, i) => `${input.runs[ri].code}-${String(i + 1).padStart(2, "0")}`,
-          (ri, end) => ends.get(input.runs[ri].code)?.[end].kind === "wall"));
+        const hob = hobProblems(input.runs, (ri, i) => `${input.runs[ri].code}-${String(i + 1).padStart(2, "0")}`,
+          (ri, end) => ends.get(input.runs[ri].code)?.[end].kind === "wall");
+        setKitchenHob(prev => (same(prev, hob) ? prev : hob));
         // end panels and fillers for the estimate, counted as the pack counts them (K7)
         try {
           const fin = kitchenParts(input, rulesById(input.production?.rules)).finishing;
-          setKitchenFinishing({ endPanels: fin.filter(f => f.kind === "end panel" || f.kind === "finished side").length, fillers: fin.filter(f => f.kind === "wall filler" || f.kind === "corner filler").length });
+          const next = { endPanels: fin.filter(f => f.kind === "end panel" || f.kind === "finished side").length, fillers: fin.filter(f => f.kind === "wall filler" || f.kind === "corner filler").length };
+          setKitchenFinishing(prev => (same(prev, next) ? prev : next));
         } catch { setKitchenFinishing(undefined); }
       })
       .catch(() => undefined);
     return () => { alive = false; };
-    // kitchenCtx is rebuilt every render from these
+    // kitchenCtx and openingPlanSize are rebuilt every render; depend on the
+    // values, not the objects (an object here re-ran this after every render,
+    // and with a unit placed that looped forever and froze the page)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kitchenEdit, kitchen, rfWalls, openings, openingPlanSize]);
+  }, [kitchenEdit, kitchen, rfWalls, openings, planW, planD]);
   const fixKitchenCorner = (b: BlockedFront, on: boolean) => {
     const run = kitchen.runs.find(r => r.modules.some(m => m.id === b.moduleId));
     const f = run ? frameOf(run, kitchenCtx.walls, openingPlanSize) : null;
