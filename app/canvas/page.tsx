@@ -2904,7 +2904,7 @@ export default function CanvasPage() {
           {/* Lighting. A time of day and two dials; the scene works out the
                rest: every lamp placed emits, every opening admits daylight. */}
           {viewMode === "3d" && !(walkthroughActive && !walkthroughPaused) && (
-            <div className="absolute bottom-5 left-5 z-10">
+            <div className="absolute bottom-5 left-5 z-10 pointer-events-none [&>*]:pointer-events-auto">
               {kitchenEdit && (
                 <KitchenPanel
                   data={kitchen}
